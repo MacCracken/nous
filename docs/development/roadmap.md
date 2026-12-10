@@ -3,7 +3,7 @@
 What's next for nous. Shipped work is recorded in [CHANGELOG.md](../../CHANGELOG.md),
 not here.
 
-**Current state (1.7.3, cyrius 6.7.18).**
+**Current state (1.7.5, cyrius 6.7.18).**
 - **Resolution:** transitive resolution across system, marketplace, Flutter and
   community sources, with 4 strategies.
 - **Determinism:** byte-ordered everywhere; results never depend on the hash seed.
@@ -25,7 +25,8 @@ not here.
   apt queries batched per breadth-first wave.
 - **Docs:** a one-line doc comment on every public fn (268), checked per module
   in CI; every Result-returning fn is declared `: Result`.
-- **Size:** 16 modules, 786 assertions, 28 benchmarks, 6 fuzz harnesses
+- **Size:** 16 modules, 858 assertions plus 31 that also run on agnos
+  (`tests/agnos.tcyr`), 28 benchmarks, 6 fuzz harnesses
   (`--poison=ab`), and a ~45 KB release smoke binary.
 
 ---
@@ -107,6 +108,11 @@ with a committed lock (1.7.x).
       `Inst` lines) instead of re-deriving `Depends`. That would handle
       alternatives and virtual packages, which are listed in
       `nous_pl_unresolved` today.
+- [ ] **`apt-cache show` that failed reads as "not found".** It exits 100 for both
+      (src/sysdb.cyr). Telling them apart needs its stderr, which the stdlib's
+      capture discards, or a second apt run on every miss.
+- [ ] **`recipe_db_load` skips what it cannot read**, as the registry scan did: a
+      category it cannot list and a recipe it cannot parse both disappear.
 - [ ] **Faster capture copy-out.** The stdlib `memcpy` is byte-wise (~2 ns/byte);
       suggest a word-wise version upstream (decision D11: accepted for now).
 
@@ -121,7 +127,9 @@ with a committed lock (1.7.x).
       JSON decoders that 1.5.3 itself added, which collide with mela (fixed in
       1.7.4). A sweep has to check the new names a release adds, as well as the
       old ones.
-- [ ] Portability: the `struct stat` offsets in `src/util.cyr` are x86_64-only.
+- [ ] Portability: `mkdir_str` passes Linux's `(path, mode)` to `sys_mkdir`, whose
+      second argument is the path's length on agnos. The stdlib's `xmkdir` is the
+      portable call. Only the tests use `mkdir_str`.
 - [ ] A plugin system for additional package sources (likely reshapes the
       resolver API).
 - [ ] A resolver constraint language specification, if it changes the
@@ -166,6 +174,14 @@ with a committed lock (1.7.x).
   name. Done in ark 1.5.1. 1.7.4 also compiles for x86_64-agnos again (the
   idle deadline and the no-follow size walk, both 1.5.3), which ark's agnos
   cross-build needs.
+- **ark → nous 1.7.5:** nothing breaks: ark's suite (548) passes on this bundle.
+  - On agnos, marketplace packages are found, so ark's own check for a short
+    registry stops firing there.
+  - That check (`ark_registry_problem`, `src/engine.cyr`) can read
+    `nous_registry_problems(rs_reg(r))` instead of listing the directories
+    again. It then also names each path and the reason.
+  - `ark list`, `search`, `status` and `update` now fail when apt or dpkg does.
+    They reported nothing installed, or no updates.
 - **ark → nous 1.7.3:** nothing breaks. 1.7.2 locks keep passing.
   - **Locks gain checksums.** A regenerated lock has a `checksum` line for each
     apt package and each recipe with a source hash, and locked mode then

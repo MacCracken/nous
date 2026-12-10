@@ -151,10 +151,13 @@ fn sysdb_make(apt_available): i64 {
     return p;
 }
 
+# The third field is the last scan's problems (nous_registry_problems), empty here.
+#
 # Registry constructor: base_dir (Str), packages (vec of InstalledMPkg). See registry_new.
 fn registry_make(base_dir, packages): i64 {
-    var p = alloc(16);
+    var p = alloc(24);
     store64(p, base_dir); store64(p + 8, packages);
+    store64(p + 16, vec_new());
     return p;
 }
 

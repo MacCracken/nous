@@ -96,7 +96,7 @@ Nous uses heuristics to detect package source when no explicit source is provide
 
 ```bash
 cyrius build src/main.cyr build/nous    # compile
-cyrius test tests/nous.tcyr             # 786 assertions
+cyrius test tests/nous.tcyr             # 858 assertions
 cyrius bench tests/nous.bcyr            # 28 benchmarks
 cyrius fuzz --poison=ab tests/          # 6 fuzz harnesses
 ```

@@ -3,19 +3,43 @@
 # Filesystem helpers (a one-stat is_dir; the stdlib is_dir opens the directory)
 # ===================================================================
 
+# How nous calls stat, on every target (1.7.5). The call goes through the stdlib's `xstat`
+# (or `_nous_lstat` below), and a field is read at the target's own STAT_MODE /
+# STAT_SIZE / STAT_MTIME. Both halves differ per target. agnos's stat is
+# (path, path length, buffer) and fills a 48-byte record with the mode at 0, the
+# size at 16 and the mtime at 40; x86_64 Linux has them at 24 / 48 / 88, aarch64
+# Linux has the mode at 16.
+#
+# Up to 1.7.4 these were raw `syscall(SYS_STAT, cpath, &statbuf)` calls reading
+# x86_64's offsets. On agnos that passed the buffer as the path length, so every
+# stat failed: no path was a directory, no file had a size (so no manifest or
+# recipe was read), and no tool was found on PATH. SYS_STAT does not exist on
+# aarch64 at all.
+#
+# The buffer is [144], the largest STAT_BUFSZ of any target. At function scope
+# `var X[N]` is N BYTES on the stack since cyrius 6.3.13. The historical [18]
+# read as 18 u64 slots (=144 B) when locals were heap-slotted; on the stack it
+# let the kernel's 144-byte write smash the return address (agnoshi/nous
+# var-bomb, surfaced at 6.3.35).
+
 # 1 when cstr path cpath is a directory (one stat(2), follows symlinks); 0 otherwise.
 fn our_is_dir(cpath): i64 {
-    # struct stat is 144 B on x86-64 (mode@24, size@48, mtime@88). At function
-    # scope `var X[N]` is N BYTES on the stack since cyrius 6.3.13, so this MUST
-    # be [144] — the historical [18] read as 18 u64 slots (=144 B) when locals
-    # were heap-slotted; on the stack an 18-byte buffer lets sys_stat's 144-byte
-    # write smash the return address (agnoshi/nous var-bomb, surfaced at 6.3.35).
     var statbuf[144];
-    var r = syscall(SYS_STAT, cpath, &statbuf);
-    if (r < 0) { return 0; }
-    var mode = load32(&statbuf + 24);
-    if ((mode & 61440) == 16384) { return 1; }
+    if (xstat(cpath, &statbuf) < 0) { return 0; }
+    if ((load32(&statbuf + STAT_MODE) & 61440) == 16384) { return 1; }
     return 0;
+}
+
+# lstat(2): stat cstr path cpath itself, not what a final symlink points at, into
+# `buf` (144 bytes). 0, or negative on failure. The stdlib has no `x` form of
+# this one; agnos's takes the path's length, like its stat.
+fn _nous_lstat(cpath, buf): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    return sys_lstat(cpath, strlen(cpath), buf);
+    #endif
+    #ifndef CYRIUS_TARGET_AGNOS
+    return sys_lstat(cpath, buf);
+    #endif
 }
 
 # ===================================================================
@@ -111,30 +135,18 @@ fn json_extract_str(data, key): i64 {
     return 0;
 }
 
-# mtime of cstr path cpath in seconds since the epoch (stat(2), x86_64 layout); 0 on error.
+# mtime of cstr path cpath in seconds since the epoch (stat(2)); 0 on error.
 fn file_mtime(cpath): i64 {
-    # struct stat is 144 B on x86-64 (mode@24, size@48, mtime@88). At function
-    # scope `var X[N]` is N BYTES on the stack since cyrius 6.3.13, so this MUST
-    # be [144] — the historical [18] read as 18 u64 slots (=144 B) when locals
-    # were heap-slotted; on the stack an 18-byte buffer lets sys_stat's 144-byte
-    # write smash the return address (agnoshi/nous var-bomb, surfaced at 6.3.35).
     var statbuf[144];
-    var r = syscall(SYS_STAT, cpath, &statbuf);
-    if (r < 0) { return 0; }
-    return load64(&statbuf + 88);
+    if (xstat(cpath, &statbuf) < 0) { return 0; }
+    return load64(&statbuf + STAT_MTIME);
 }
 
-# Size in bytes of cstr path cpath (stat(2), x86_64 layout); 0 on error.
+# Size in bytes of cstr path cpath (stat(2)); 0 on error.
 fn file_stat_size(cpath): i64 {
-    # struct stat is 144 B on x86-64 (mode@24, size@48, mtime@88). At function
-    # scope `var X[N]` is N BYTES on the stack since cyrius 6.3.13, so this MUST
-    # be [144] — the historical [18] read as 18 u64 slots (=144 B) when locals
-    # were heap-slotted; on the stack an 18-byte buffer lets sys_stat's 144-byte
-    # write smash the return address (agnoshi/nous var-bomb, surfaced at 6.3.35).
     var statbuf[144];
-    var r = syscall(SYS_STAT, cpath, &statbuf);
-    if (r < 0) { return 0; }
-    return load64(&statbuf + 48);
+    if (xstat(cpath, &statbuf) < 0) { return 0; }
+    return load64(&statbuf + STAT_SIZE);
 }
 
 # Deepest directory level `dir_size_recursive` descends to (1.5.3).
@@ -150,26 +162,12 @@ var NOUS_DIR_DEPTH_MAX = 64;
 # Total size in bytes of the files under `path`.
 fn dir_size_recursive(path): i64 { return _nous_dir_size(path, 0); }
 
-#
-# agnos (1.7.4): its lstat (#102) takes the path's length and fills its own 48-byte
-# record, mode at STAT_MODE (0) and size at STAT_SIZE (16), both u64. 1.5.3 to 1.7.3
-# called the 2-argument Linux form, so the bundle did not compile for x86_64-agnos.
-# The Linux offsets below are x86_64's (roadmap: portability, 2.0.0).
 fn _nous_dir_size(path, depth): i64 {
     var statbuf[144];
-    var cpath = _nous_cstr(path);
-    #ifdef CYRIUS_TARGET_AGNOS
-    if (sys_lstat(cpath, strlen(cpath), &statbuf) < 0) { return 0; }
-    var kind = load64(&statbuf + STAT_MODE) & 61440;
-    var size = load64(&statbuf + STAT_SIZE);
-    #endif
-    #ifndef CYRIUS_TARGET_AGNOS
-    if (sys_lstat(cpath, &statbuf) < 0) { return 0; }
-    var kind = load32(&statbuf + 24) & 61440;
-    var size = load64(&statbuf + 48);
-    #endif
+    if (_nous_lstat(_nous_cstr(path), &statbuf) < 0) { return 0; }
+    var kind = load32(&statbuf + STAT_MODE) & 61440;
     if (kind == 40960) { return 0; }                          # S_IFLNK
-    if (kind != 16384) { return size; }                       # not S_IFDIR: its size
+    if (kind != 16384) { return load64(&statbuf + STAT_SIZE); }   # not S_IFDIR: its size
     if (depth >= NOUS_DIR_DEPTH_MAX) { return 0; }
     var entries = dir_list(path);
     var total = 0;

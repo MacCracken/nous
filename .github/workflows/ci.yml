@@ -183,6 +183,21 @@ jobs:
           echo "cyrius test exit code: $rc"
           echo "$out" | grep -a -E "passed,.*failed" | grep -a -q "0 failed"
 
+      - name: Portable suite (Linux) and the agnos builds
+        # tests/agnos.tcyr checks the paths that go through a target's own stat,
+        # directory and process calls. Here it runs on Linux, and both it and the
+        # smoke binary must build for agnos: 1.5.3 to 1.7.3 did not, and nothing
+        # noticed. Running the agnos build needs the agnos kernel, so that is
+        # manual (see the file's header).
+        run: |
+          set +e
+          out=$(cyrius test tests/agnos.tcyr 2>&1)
+          set -e
+          echo "$out"
+          echo "$out" | grep -a -E "passed,.*failed" | grep -a -q " 0 failed"
+          cyrius build --agnos src/main.cyr build/nous-agnos
+          cyrius build --agnos tests/agnos.tcyr build/nous-agnos-test
+
       - name: Fuzz harnesses
         # 1.5.3: real seeded-mutation targets (tests/fuzz_*.fcyr on the vendored
         # sandhi driver) for the CYML recipe parser, manifest / *_from_json,

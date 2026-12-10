@@ -16,7 +16,7 @@
 > caller the payload as its tag, so an Err reads as Ok (CHANGELOG 1.3.2).
 >
 > **Which functions return a Result (1.6.0):** every one declared `: Result` in
-> `src/`. That is 29 public functions: `nous_err`, `err_*`,
+> `src/`. That is 30 public functions: `nous_err`, `err_*`,
 > `validate_package_name`, `nous_capture*`, `nous_cmd_capture`, `registry_new`,
 > `registry_install_package`, the seven `sysdb_*` queries (not `sysdb_new` or
 > `sysdb_available`), `resolve_sys`, `resolver_new`,
@@ -218,9 +218,31 @@ var list = nous_registry_list(reg);       # vec of InstalledMPkg
 # Refresh after changes
 registry_reload(reg);
 
+# What the last scan could not read: a vec of NousError, empty when complete
+var probs = nous_registry_problems(reg);
+var i = 0;
+while (i < vec_len(probs)) {
+    str_println(nous_error_msg(vec_get(probs, i)));   # "invalid manifest at `…`: not a JSON object"
+    i = i + 1;
+}
+
 # Stub for future mela integration: always Ok(0)
 var ip_t, ip = registry_install_package(reg, str_from("/tmp/pkg.tar"), 0);
 ```
+
+**A partial registry is still `Ok`** (1.7.5) and holds every package that could be read. Check
+`nous_registry_problems` before reporting "not installed" or a package count: with
+problems, that answer may be wrong. Each one is `NOUS_ERR_REGISTRY_IO` (the path, or
+what it links to, cannot be read) or `NOUS_ERR_INVALID_MANIFEST` (`manifest.json` is
+empty, over `NOUS_FILE_MAX`, not a regular file, or not a JSON object), with the path
+in `ne_msg` and the reason in `ne_detail`.
+
+Not problems: no marketplace directory, no `installed/`, a stray file in it, a
+directory with no `manifest.json`, and an entry name holding `..` (refused on purpose).
+
+`nous_scan_installed_checked(base_dir, problems)` is the scan alone: it returns the
+packages and pushes the problems onto a vec you pass. `scan_installed(base_dir)` is the
+same without them.
 
 ---
 
@@ -265,6 +287,12 @@ whose output does not fit, or that the idle deadline cuts short, returns
 `Err(NOUS_ERR_COMMAND_EXEC)`, never a partial result. With apt absent, every
 query is `Ok` with an empty or 0 value.
 
+A query whose tool **fails** is the same `Err` (1.7.5), so a dpkg database that cannot be read
+is not an empty system. A name the tool does not know is not a failure: it stays
+`Ok(0)`, although `dpkg-query -W NAME` exits 1 for it and `apt-cache show` exits 100.
+⚠ `apt-cache show` also exits 100 when apt's cache cannot be opened, so `sysdb_info` and
+`sysdb_info_many` answer "not found" then. `src/sysdb.cyr` has the measured statuses.
+
 ### Child-output capture
 
 ```cyrius
@@ -279,6 +307,11 @@ var t, out = nous_capture(args);        # default limits: 64 KiB start, 16 MiB m
 
 var t2, out2 = nous_capture_n(args, 1024, 4096);   # explicit start/max bytes
 var t3, out3 = nous_cmd_capture(str_from("echo hi"));     # via /bin/sh -c
+
+# 1.7.5. The three above ignore the exit status: a failed command is Ok with whatever it
+# printed. This one returns Err unless it exits 0. The second argument is the status
+# that, with no output, means "nothing matched" (Ok(0)); 0 when the tool has none.
+var t4, out4 = nous_capture_checked(args, 1);
 
 nous_which_exists("apt-cache");          # 1 if on PATH, else 0
 which_path("apt-cache");                 # absolute path (cstr) or 0
@@ -561,9 +594,9 @@ var w_t, w = validate_package_name(str_from("bad;pkg"));     # Err(...)
 
 | Kind | Value | Raised by |
 |---|---|---|
-| `NOUS_ERR_COMMAND_EXEC` | 0 | a capture over its limit or cut by the deadline |
-| `NOUS_ERR_REGISTRY_IO` | 1 | reserved (not raised today) |
-| `NOUS_ERR_INVALID_MANIFEST` | 2 | reserved (not raised today; an unreadable manifest is skipped) |
+| `NOUS_ERR_COMMAND_EXEC` | 0 | a capture over its limit or cut by the deadline; `nous_capture_checked` and every `sysdb_*` query: the command failed (1.7.5) |
+| `NOUS_ERR_REGISTRY_IO` | 1 | never returned as an `Err`: an entry of `nous_registry_problems` (1.7.5) |
+| `NOUS_ERR_INVALID_MANIFEST` | 2 | never returned as an `Err`: an entry of `nous_registry_problems` (1.7.5) |
 | `NOUS_ERR_INVALID_PACKAGE_NAME` | 3 | `validate_package_name` (incl. a leading `-`, 1.5.3) |
 | `NOUS_ERR_INVALID_VERSION_CONSTRAINT` | 4 | `resolver_resolve_all*`: a manifest constraint nous does not support (1.5.3) |
 | `NOUS_ERR_DEPENDENCY_CYCLE` | 5 | `resolver_resolve_all*` |

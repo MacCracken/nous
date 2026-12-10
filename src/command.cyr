@@ -46,13 +46,23 @@ fn _nous_cap_reserve(n): i64 {
     return _nous_cap_buf;
 }
 
-# The command as one line ("apt-cache search --names-only foo") for the error.
+# The command as one line ("apt-cache search --names-only foo") for the error. A
+# newline or tab in an argument (dpkg-query's -f format has both) is written \n
+# or \t, so the message stays on one line.
 fn _nous_cap_cmdline(args): i64 {
     var sb = str_builder_new();
     var i = 0;
     while (i < vec_len(args)) {
         if (i > 0) { str_builder_add_cstr(sb, " "); }
-        str_builder_add_cstr(sb, vec_get(args, i));
+        var a = vec_get(args, i);
+        var j = 0;
+        while (load8(a + j) != 0) {
+            var c = load8(a + j);
+            if (c == 10) { str_builder_add_cstr(sb, "\\n"); }
+            elif (c == 9) { str_builder_add_cstr(sb, "\\t"); }
+            else { str_builder_putc(sb, c); }
+            j = j + 1;
+        }
         i = i + 1;
     }
     return str_builder_build(sb);
@@ -79,6 +89,9 @@ fn _nous_cap_overflow(args, max): Result {
 #   Err(e)   NOUS_ERR_COMMAND_EXEC: the output did not fit in `max` bytes, or
 #            the idle deadline cut the run short
 #
+# The command's exit status is NOT looked at: a command that failed is Ok with
+# whatever it printed. Use nous_capture_checked when that matters.
+#
 # Idle deadline (1.5.3): when the caller has set none (proc_timeout_ms() == 0,
 # the stdlib default, which waits forever), nous applies NOUS_CAPTURE_IDLE_MS
 # around its own runs and then restores 0. A hung apt-cache / dpkg-query used to
@@ -93,8 +106,18 @@ fn _nous_cap_overflow(args, max): Result {
 # so the bundle did not link for x86_64-agnos (distlib's verify warned). On agnos a
 # capture is unbounded, as every capture was before 1.5.3.
 fn nous_capture_n(args, init, max): Result {
+    var st[16];
+    var t, v = _nous_capture_timed(args, init, max, &st);
+    if (is_err_result(t) == 1) { return Err(v); }
+    return Ok(v);
+}
+
+# nous_capture_n, with how the command ended stored at `st`: the two i64 slots of
+# the stdlib's `exec_capture_status` ([0] the exit code, 128 + signal, or -1 when
+# nothing ran; [1] 1 when a signal ended it), for the run whose output it returns.
+fn _nous_capture_timed(args, init, max, st): Result {
     #ifdef CYRIUS_TARGET_AGNOS
-    var at, av = _nous_capture_run(args, init, max);
+    var at, av = _nous_capture_run(args, init, max, st);
     if (is_err_result(at) == 1) { return Err(av); }
     return Ok(av);
     #endif
@@ -105,23 +128,23 @@ fn nous_capture_n(args, init, max): Result {
         proc_set_timeout_ms(NOUS_CAPTURE_IDLE_MS);
         applied = 1;
     }
-    var t, v = _nous_capture_run(args, init, max);
+    var t, v = _nous_capture_run(args, init, max, st);
     if (applied == 1) { proc_set_timeout_ms(prev); }
     if (is_err_result(t) == 1) { return Err(v); }
     return Ok(v);
     #endif
 }
 
-fn _nous_capture_run(args, init, max): Result {
-    var st[16];
+# `st`: see _nous_capture_timed.
+fn _nous_capture_run(args, init, max, st): Result {
     var cap = init;
     if (cap > max) { cap = max; }
     if (cap < 1) { cap = 1; }
     while (cap <= max) {
         var buf = _nous_cap_reserve(cap + 1);
         if (buf == 0) { return _nous_cap_fail(args, "out of memory for the capture buffer"); }
-        var n = exec_capture_status(args, buf, cap + 1, &st);
-        if (load64(&st) == 0 - 2) {
+        var n = exec_capture_status(args, buf, cap + 1, st);
+        if (load64(st) == 0 - 2) {
             return _nous_cap_fail(args, "cut short by the idle deadline (proc_set_timeout_ms)");
         }
         if (n <= cap) {
@@ -141,9 +164,50 @@ fn _nous_capture_run(args, init, max): Result {
 #
 # Ok(Str) all stdout of argv `args`, Ok(0) for none; nous_capture_n with the default limits.
 fn nous_capture(args): Result {
-    var init = NOUS_CAPTURE_INIT;
-    if (_nous_cap_size - 1 > init) { init = _nous_cap_size - 1; }
-    return nous_capture_n(args, init, NOUS_CAPTURE_MAX);
+    return nous_capture_n(args, _nous_cap_init(), NOUS_CAPTURE_MAX);
+}
+
+# The size a capture with the default limits starts at.
+fn _nous_cap_init(): i64 {
+    if (_nous_cap_size - 1 > NOUS_CAPTURE_INIT) { return _nous_cap_size - 1; }
+    return NOUS_CAPTURE_INIT;
+}
+
+# nous_capture for a command whose failure must not read as "it found nothing" (1.7.5). Up
+# to 1.7.4 no capture looked at the exit status, so a `dpkg-query` that could not
+# read its database looked like a system with no packages.
+#   Ok(Str)  the complete output of a command that exited 0
+#   Ok(0)    it exited 0 and printed nothing, or it printed nothing and exited
+#            with `none_code`
+#   Err(e)   NOUS_ERR_COMMAND_EXEC: everything nous_capture calls an Err, and a
+#            command that could not be started, was ended by a signal, or exited
+#            with any other status. What it printed first is dropped: a partial
+#            answer is not an answer.
+#
+# `none_code` is the status the tool exits with when nothing matched the query, for
+# the tools that treat that as a failure (dpkg-query -W NAME: 1; apt-cache show:
+# 100). 0 when the tool has none.
+#
+# nous_capture that checks the exit status: Err unless argv `args` exits 0, or exits none_code with no output.
+fn nous_capture_checked(args, none_code): Result {
+    var st[16];
+    var t, v = _nous_capture_timed(args, _nous_cap_init(), NOUS_CAPTURE_MAX, &st);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var code = load64(&st);
+    if (code == 0) { return Ok(v); }
+    if (code == none_code && load64(&st + 8) == 0 && v == 0) { return Ok(0); }
+    if (code < 0) { return _nous_cap_fail(args, "could not be run, or its exit status is unknown"); }
+    var sb = str_builder_new();
+    if (load64(&st + 8) == 1) {
+        str_builder_add_cstr(sb, "ended by signal ");
+        str_builder_add_int(sb, code - 128);
+    } else {
+        str_builder_add_cstr(sb, "exited with status ");
+        str_builder_add_int(sb, code);
+        # The child's own exit when execve refuses the path (lib/process.cyr).
+        if (code == 127) { str_builder_add_cstr(sb, " (not found, or not executable)"); }
+    }
+    return nous_err(NOUS_ERR_COMMAND_EXEC, _nous_cap_cmdline(args), str_builder_build(sb));
 }
 
 # Run a shell command line (`/bin/sh -c`) and capture all of stdout: same
@@ -217,11 +281,17 @@ fn which_path(name): i64 {
 }
 
 # 1 when `cpath` is a regular file the caller may execute (stat + access X_OK).
+#
+# agnos: any regular file. It has no access(2) and no permission model: the
+# stdlib's `sys_access` answers -1 for every path there, and the kernel's loader
+# never looks at a mode bit, only at whether the file is an ELF it can load.
 fn _nous_is_exec_file(cpath): i64 {
     var st[144];
-    if (syscall(SYS_STAT, cpath, &st) < 0) { return 0; }
-    if ((load32(&st + 24) & 61440) != 32768) { return 0; }   # S_IFREG
+    if (xstat(cpath, &st) < 0) { return 0; }
+    if ((load32(&st + STAT_MODE) & 61440) != 32768) { return 0; }   # S_IFREG
+    #ifndef CYRIUS_TARGET_AGNOS
     if (sys_access(cpath, 1) != 0) { return 0; }              # X_OK
+    #endif
     return 1;
 }
 

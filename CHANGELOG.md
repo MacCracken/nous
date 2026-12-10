@@ -5,6 +5,99 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.5] - 2026-12-10
+
+**nous works on agnos: it finds marketplace packages, recipes and tools there. A partial registry
+and a failed apt/dpkg command no longer look like "nothing installed".** No signature changed. The
+`sysdb_*` queries now return `Err` where a failed tool used to read as empty. No toolchain change.
+
+### Fixed — ⛔ on agnos, nous found nothing
+
+Every `stat` was a raw `syscall(SYS_STAT, path, &buf)` that read x86_64 Linux's offsets. agnos's
+`stat` takes the path's length as its second argument and fills its own 48-byte record, so there
+each call failed, with no error:
+
+- **`our_is_dir`** always answered 0. The marketplace registry was always empty, and
+  `recipe_db_load` loaded no recipe.
+- **`file_stat_size`** always answered 0, so no manifest, recipe or `build-order.txt` was read. With
+  `our_is_dir` alone fixed, the registry would still have been empty.
+- **`file_mtime`** always answered 0.
+- **`which_path`** never found a tool. It also asked the stdlib's `sys_access`, which answers -1 for
+  every path on agnos. agnos has no permission model, and its loader looks only at the file's
+  contents, so there any regular file on `PATH` is a tool. `which_path` still needs `PATH` to be
+  set, and the kernel's default environment does not set it.
+
+They now call the stdlib's `xstat` and read `STAT_MODE` / `STAT_SIZE` / `STAT_MTIME`, the target's
+own offsets. `_nous_dir_size` reads the same constants. x86_64 Linux is unchanged. This also fixes
+the offsets on aarch64 Linux, and the bundle no longer names `SYS_STAT`, which does not exist there
+(distlib warned). Neither was tested on aarch64.
+
+Proven on agnos 1.57.19 in QEMU (OVMF, 1 and 4 CPUs), one marketplace package on the disk, both
+builds in one boot:
+
+| | `our_is_dir(marketplace)` | packages found |
+|---|---|---|
+| nous 1.7.4 | 0 | 0 |
+| nous 1.7.5 | 1 | 1 (`acme/scanner`) |
+
+`ark status` built with this bundle reports `Marketplace packages: 1` on the same disk.
+
+### Added — `nous_registry_problems`: what a registry scan could not read
+
+`scan_installed` skipped a directory it could not open and a manifest it could not parse without a
+word, so a partial registry looked complete.
+
+- **`nous_registry_problems(reg)`** is a vec of `NousError`, one per path the last scan could not
+  read, in scan order. Empty means the registry is complete. `registry_reload` replaces it. From a
+  resolver: `nous_registry_problems(rs_reg(r))`.
+- **`nous_scan_installed_checked(base_dir, problems)`** is the scan itself, which pushes onto a vec
+  the caller owns (the shape of the stdlib's `dir_list_checked`).
+- **Kinds:** `NOUS_ERR_REGISTRY_IO` (the path, or what it links to, cannot be read) and
+  `NOUS_ERR_INVALID_MANIFEST` (empty, over 1 MiB, not a regular file, or not a JSON object). Both
+  were reserved until now. `ne_msg` is the path and `ne_detail` the reason.
+- **Not problems:** no marketplace directory, no `installed/`, a stray file in it, a directory with
+  no `manifest.json`, and an entry name holding `..` (refused on purpose).
+- `registry_new`, `registry_reload` and `scan_installed` keep their contracts: a partial registry is
+  still `Ok`, with every package that could be read.
+
+### Fixed — a failed apt or dpkg command read as "no packages"
+
+The capture ignored the command's exit status, so a `dpkg-query` that could not read its database
+looked like a system with nothing installed. Every `sysdb_*` query now returns
+`Err(NOUS_ERR_COMMAND_EXEC)` when its tool exits with a failure, is ended by a signal, or cannot be
+started, and drops what the tool printed first. So `resolver_list`, `resolver_search`,
+`resolver_updates` and `resolver_check_updates` return it too.
+
+Two commands also exit non-zero when nothing matched, and those still answer "not found". Measured
+on Debian 9, 12 and 13 and Ubuntu 14.04, 24.04 and 26.04, all the same:
+
+| Command | Nothing matched | Broken database |
+|---|---|---|
+| `dpkg-query -W NAME` | 1 | 2 |
+| `dpkg-query -W` | 0 | 2 |
+| `apt-cache show NAME` | **100** | **100** |
+| `apt-cache search RE` | 0 | 100 |
+| `apt-get -s dist-upgrade` | 0 | 100 |
+
+- ⚠ **`sysdb_info` and `sysdb_info_many` still cannot tell.** `apt-cache show` exits 100 for both,
+  and only its stderr says which, which the capture does not keep.
+- **`apt-get -s dist-upgrade` also exits 100 on unmet dependencies.** An update check on such a
+  system was an empty list, and is now an error.
+- **`nous_capture_checked(args, none_code)`** is the new capture behind this. `none_code` is the
+  status that, with no output, means "nothing matched" (0 for none). `nous_capture`,
+  `nous_capture_n` and `nous_cmd_capture` still ignore the status, as documented.
+- A newline or tab in the command is written `\n` / `\t` in the error, so the message stays on one
+  line. `dpkg-query -W -f` has both.
+
+### Tests
+
+- 858 assertions in `tests/nous.tcyr` (786 before, all still passing). The apt and dpkg statuses are
+  tested on any host: the suite runs itself again with fake tools on `PATH`.
+- **`tests/agnos.tcyr`** (new, 31 assertions) builds for both targets, because a wrong agnos `stat`
+  passes every test on Linux. With 1.7.4's stat calls, 10 of its checks fail on agnos and none on
+  Linux. CI runs it on Linux and now builds it and the smoke binary for agnos; running it on agnos
+  is manual.
+
 ## [1.7.4] - 2026-11-13
 
 **`manifest_from_json` / `update_from_json` collide with mela; they are now `nous_*`. The

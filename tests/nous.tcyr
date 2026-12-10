@@ -2938,9 +2938,356 @@ fn test_check_updates_pluggable() {
     rm_rf(d); rm_rf(c);
 }
 
+# The stat helpers read the mode, size and mtime at the target's own offsets.
+# tests/agnos.tcyr checks the same on agnos, where they all failed up to 1.7.4.
+fn test_stat_helpers() {
+    test_group("stat_helpers");
+    var d = mkdir_test();
+    var f = path_join(d, str_from("five"));
+    write_text(f, "12345");
+    var cf = _nous_cstr(f);
+    assert_eq(our_is_dir(_nous_cstr(d)), 1, "a directory");
+    assert_eq(our_is_dir(cf), 0, "a file is not a directory");
+    assert_eq(our_is_dir(_nous_cstr(path_join(d, str_from("none")))), 0, "a missing path is not a directory");
+    var ln = path_join(d, str_from("link"));
+    sys_symlink(_nous_cstr(d), _nous_cstr(ln));
+    assert_eq(our_is_dir(_nous_cstr(ln)), 1, "a link to a directory is followed");
+    assert_eq(file_stat_size(cf), 5, "size");
+    assert_eq(file_stat_size(_nous_cstr(path_join(d, str_from("none")))), 0, "size of a missing file is 0");
+    # {atime, mtime} as two timespecs; AT_FDCWD is -100.
+    var ts[32];
+    store64(&ts, 1000000000); store64(&ts + 8, 0);
+    store64(&ts + 16, 1234567890); store64(&ts + 24, 0);
+    sys_utimensat(0 - 100, cf, &ts, 0);
+    assert_eq(file_mtime(cf), 1234567890, "mtime");
+    assert_eq(dir_size_recursive(d), 5, "a link counts as 0 bytes in the directory's size");
+    rm_rf(d);
+}
+
+# ---- incomplete registry scans ----------------------------------------
+
+# 1 when `probs` holds exactly one NousError with this kind, whose message ends
+# in `tail` (a path) and whose detail contains `why`.
+fn one_problem(probs, kind, tail, why): i64 {
+    if (vec_len(probs) != 1) { return 0; }
+    var e = vec_get(probs, 0);
+    if (ne_kind(e) != kind) { return 0; }
+    if (str_ends_with(ne_msg(e), str_from(tail)) == 0) { return 0; }
+    return str_contains(ne_detail(e), str_from(why));
+}
+
+# An entry of installed/ holding just this manifest.json text.
+fn write_raw_manifest(dir, name, text) {
+    var installed = path_join(dir, str_from("installed"));
+    mkdir_str(installed);
+    var pd = path_join(installed, str_from(name));
+    mkdir_str(pd);
+    write_text(path_join(pd, str_from("manifest.json")), text);
+    return pd;
+}
+
+# The registry's problems after a fresh scan of a registry that has one good
+# package ("good") beside whatever the caller put in `dir`.
+fn scan_problems(dir): i64 {
+    var t, reg = registry_new(dir);
+    assert_eq(is_ok(t), 1, "a partial registry is still Ok");
+    assert_eq(vec_len(nous_registry_list(reg)), 1, "the readable package is still listed");
+    return nous_registry_problems(reg);
+}
+
+# Up to 1.7.4 a scan dropped what it could not read without a word. These are the
+# cases that are NOT problems, so that an empty or healthy registry stays quiet.
+fn test_scan_no_problems() {
+    test_group("scan_no_problems");
+    var m_t, m = registry_new(str_from("/nonexistent/path"));
+    assert_eq(vec_len(nous_registry_problems(m)), 0, "no marketplace directory");
+    var d = mkdir_test();
+    var e_t, e = registry_new(d);
+    assert_eq(vec_len(nous_registry_problems(e)), 0, "no installed/");
+    write_manifest(d, "good", "native");
+    var idir = path_join(d, str_from("installed"));
+    write_text(path_join(idir, str_from("README")), "a stray file\n");
+    mkdir_str(path_join(idir, str_from("half-removed")));
+    mkdir_str(path_join(idir, str_from("odd..name")));
+    write_text(path_join(path_join(idir, str_from("odd..name")), str_from("manifest.json")), "x");
+    assert_eq(vec_len(scan_problems(d)), 0, "a stray file, no manifest.json, a refused name");
+    rm_rf(d);
+}
+
+fn test_scan_bad_manifests() {
+    test_group("scan_bad_manifests");
+    var d = mkdir_test();
+    write_manifest(d, "good", "native");
+    var idir = path_join(d, str_from("installed"));
+
+    var b = write_raw_manifest(d, "bad", "{\"agent\":");
+    var p = scan_problems(d);
+    assert_eq(one_problem(p, NOUS_ERR_INVALID_MANIFEST, "/installed/bad/manifest.json", "not a JSON object"), 1,
+      "a manifest that does not parse");
+    if (vec_len(p) == 1) {
+        assert(str_contains(nous_error_msg(vec_get(p, 0)), str_from("invalid manifest at `")), "it has a message");
+    }
+    rm_rf(b);
+
+    b = write_raw_manifest(d, "empty", "");
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_INVALID_MANIFEST, "/empty/manifest.json", "is empty"), 1,
+      "an empty manifest");
+    rm_rf(b);
+
+    b = write_raw_manifest(d, "huge", "{}");
+    sys_truncate(_nous_cstr(path_join(b, str_from("manifest.json"))), NOUS_FILE_MAX + 1);
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_INVALID_MANIFEST, "/huge/manifest.json",
+        "1048577 bytes is over the 1048576-byte limit"), 1, "a manifest over the limit");
+    rm_rf(b);
+
+    b = path_join(idir, str_from("dirman"));
+    mkdir_str(b);
+    mkdir_str(path_join(b, str_from("manifest.json")));
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_INVALID_MANIFEST, "/dirman/manifest.json",
+        "not a regular file"), 1, "a manifest.json that is a directory");
+    rm_rf(b);
+
+    b = path_join(idir, str_from("dangling"));
+    mkdir_str(b);
+    sys_symlink("/nonexistent/manifest.json", _nous_cstr(path_join(b, str_from("manifest.json"))));
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_REGISTRY_IO, "/dangling/manifest.json",
+        "target is missing"), 1, "a manifest.json that is a dangling link");
+    rm_rf(b);
+
+    b = path_join(idir, str_from("gone"));
+    sys_symlink("/nonexistent/package", _nous_cstr(b));
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_REGISTRY_IO, "/installed/gone", "target is missing"), 1,
+      "a package directory that is a dangling link");
+    rm_rf(b);
+
+    # Every problem is reported, in byte order, and a rescan starts over.
+    var z = write_raw_manifest(d, "zz", "[]");
+    var a = write_raw_manifest(d, "aa", "nope");
+    var t, reg = registry_new(d);
+    p = nous_registry_problems(reg);
+    assert_eq(vec_len(p), 2, "two problems");
+    if (vec_len(p) == 2) { assert(str_contains(ne_msg(vec_get(p, 0)), str_from("/aa/")), "in byte order"); }
+    var mine = vec_new();
+    assert_eq(vec_len(nous_scan_installed_checked(d, mine)), 1, "the checked scan returns the same packages");
+    assert_eq(vec_len(mine), 2, "and pushes the same problems");
+    assert_eq(vec_len(scan_installed(d)), 1, "scan_installed keeps its contract");
+    rm_rf(z); rm_rf(a);
+    registry_reload(reg);
+    assert_eq(vec_len(nous_registry_problems(reg)), 0, "registry_reload replaces the problems");
+    rm_rf(d);
+}
+
+fn test_scan_unreadable_dirs() {
+    test_group("scan_unreadable_dirs");
+    # installed/ or the marketplace directory itself is not a directory.
+    var d = mkdir_test();
+    var idir = path_join(d, str_from("installed"));
+    write_text(idir, "not a directory\n");
+    var t, reg = registry_new(d);
+    assert_eq(one_problem(nous_registry_problems(reg), NOUS_ERR_REGISTRY_IO, "/installed", "not a directory"), 1,
+      "installed is a file");
+    var t2, reg2 = registry_new(idir);
+    assert_eq(one_problem(nous_registry_problems(reg2), NOUS_ERR_REGISTRY_IO, "/installed", "not a directory"), 1,
+      "the marketplace directory is a file");
+    sys_unlink(_nous_cstr(idir));
+    sys_symlink("/nonexistent/volume", _nous_cstr(idir));
+    var t3, reg3 = registry_new(d);
+    assert_eq(one_problem(nous_registry_problems(reg3), NOUS_ERR_REGISTRY_IO, "/installed", "target is missing"), 1,
+      "installed/ on a volume that is not mounted");
+    sys_unlink(_nous_cstr(idir));
+    # Root reads a mode-000 directory, so the permission cases need another user.
+    if (sys_geteuid() != 0) {
+        write_manifest(d, "good", "native");
+        write_manifest(d, "locked", "native");
+        var lk = path_join(idir, str_from("locked"));
+        sys_chmod(_nous_cstr(lk), 0);
+        assert_eq(one_problem(scan_problems(d), NOUS_ERR_REGISTRY_IO, "/installed/locked",
+            "cannot list the directory (errno 13)"), 1, "a package directory that cannot be opened");
+        sys_chmod(_nous_cstr(lk), 493);
+        var lm = path_join(lk, str_from("manifest.json"));
+        sys_chmod(_nous_cstr(lm), 0);
+        assert_eq(one_problem(scan_problems(d), NOUS_ERR_REGISTRY_IO, "/locked/manifest.json",
+            "cannot be opened (errno 13)"), 1, "a manifest that cannot be opened");
+        rm_rf(lk);
+        sys_chmod(_nous_cstr(idir), 0);
+        var t4, reg4 = registry_new(d);
+        assert_eq(one_problem(nous_registry_problems(reg4), NOUS_ERR_REGISTRY_IO, "/installed",
+            "cannot list the directory (errno 13)"), 1, "installed/ cannot be opened");
+        sys_chmod(_nous_cstr(idir), 493);
+        sys_chmod(_nous_cstr(d), 0);
+        var t5, reg5 = registry_new(d);
+        assert_eq(one_problem(nous_registry_problems(reg5), NOUS_ERR_REGISTRY_IO, "/installed",
+            "cannot be read (errno 13)"), 1, "the marketplace directory cannot be entered");
+        sys_chmod(_nous_cstr(d), 493);
+    }
+    rm_rf(d);
+}
+
+# ---- exit status ------------------------------------------------------
+
+fn sh_args(script): i64 {
+    var a = vec_new();
+    vec_push(a, "/bin/sh");
+    vec_push(a, "-c");
+    vec_push(a, script);
+    return a;
+}
+
+fn err_says(t, v, why): i64 {
+    if (is_err_result(t) == 0) { return 0; }
+    if (ne_kind(v) != NOUS_ERR_COMMAND_EXEC) { return 0; }
+    return str_contains(ne_detail(v), str_from(why));
+}
+
+fn test_capture_checked() {
+    test_group("capture_checked");
+    var a_t, a = nous_capture_checked(sh_args("echo hi"), 0);
+    assert_eq(is_ok(a_t), 1, "exit 0 is Ok");
+    assert(str_eq(a, str_from("hi\n")), "with the output");
+    var b_t, b = nous_capture_checked(sh_args("exit 0"), 0);
+    assert_eq(is_ok(b_t), 1, "exit 0 with no output is Ok");
+    assert_eq(b, 0, "Ok(0)");
+    var c_t, c = nous_capture_checked(sh_args("echo half; exit 2"), 0);
+    assert_eq(err_says(c_t, c, "exited with status 2"), 1, "exit 2 is Err, not the output so far");
+    assert(str_contains(ne_msg(c), str_from("/bin/sh -c")), "it names the command");
+    var m_t, m = nous_capture_checked(sh_args("exit 3 #\ta\nb"), 0);
+    assert(str_eq(ne_msg(m), str_from("/bin/sh -c exit 3 #\\ta\\nb")), "on one line");
+    var d_t, d = nous_capture_checked(sh_args("exit 1"), 1);
+    assert_eq(is_ok(d_t), 1, "none_code with no output is Ok");
+    assert_eq(d, 0, "Ok(0)");
+    var e_t, e = nous_capture_checked(sh_args("echo half; exit 1"), 1);
+    assert_eq(err_says(e_t, e, "exited with status 1"), 1, "none_code after output is Err");
+    var f_t, f = nous_capture_checked(sh_args("exit 2"), 1);
+    assert_eq(err_says(f_t, f, "exited with status 2"), 1, "any other status is Err");
+    var g_t, g = nous_capture_checked(sh_args("echo half; kill -9 $$"), 0);
+    assert_eq(err_says(g_t, g, "ended by signal 9"), 1, "a signal is Err");
+    var h_t, h = nous_capture_checked(sh_args("kill -9 $$"), 137);
+    assert_eq(err_says(h_t, h, "ended by signal 9"), 1, "a signal never counts as none_code");
+    var n = vec_new();
+    vec_push(n, "/nonexistent/nous-no-such-tool");
+    var i_t, i = nous_capture_checked(n, 0);
+    assert_eq(err_says(i_t, i, "status 127 (not found, or not executable)"), 1, "a command that cannot start is Err");
+    # Output that needs a bigger buffer: the cut-off first run was ended by
+    # SIGPIPE, and only the complete run's status counts.
+    var j_t, j = nous_capture_checked(sh_args("/usr/bin/head -c 200000 /dev/zero"), 0);
+    assert_eq(is_ok(j_t), 1, "a re-run after growing is judged by its own status");
+    assert_eq(str_len(j), 200000, "complete");
+    # The unchecked captures keep their contract: a failure is still Ok.
+    var k_t, k = nous_capture(sh_args("exit 2"));
+    assert_eq(is_ok(k_t), 1, "nous_capture still ignores the status");
+    assert_eq(k, 0, "Ok(0)");
+    var l_t, l = nous_cmd_capture(str_from("echo half; exit 2"));
+    assert_eq(is_ok(l_t), 1, "nous_cmd_capture still ignores the status");
+    assert(str_eq(l, str_from("half\n")), "with the output so far");
+}
+
+# " label=ok:N" (N from `n`) or " label=err".
+fn t_say(label, t, n) {
+    print(" ", 1);
+    print(label, strlen(label));
+    if (is_err_result(t) == 1) { print("=err", 4); return 0; }
+    print("=ok:", 4);
+    str_print(str_from_int(n));
+    return 0;
+}
+
+# This test binary run as `--sysdb-child` with PATH set to a directory of fake
+# tools: make every sysdb query and print how each one ended.
+fn sysdb_child() {
+    var db = sysdb_new();
+    if (sysdb_available(db) == 0) { println("the fake tools are not on PATH"); return 1; }
+    var none = str_from("zz-none");
+    var names = vec_new();
+    vec_push(names, none);
+    vec_push(names, str_from("zz-none2"));
+    var a_t, a = sysdb_list(db);
+    var n = 0;
+    if (is_ok(a_t) == 1) { n = vec_len(a); }
+    t_say("list", a_t, n);
+    var b_t, b = sysdb_get_installed(db, none);
+    t_say("get", b_t, b);
+    var c_t, c = sysdb_is_installed(db, none);
+    t_say("is", c_t, c);
+    var d_t, d = sysdb_search(db, none);
+    n = 0;
+    if (is_ok(d_t) == 1) { n = vec_len(d); }
+    t_say("search", d_t, n);
+    var e_t, e = sysdb_updates(db);
+    n = 0;
+    if (is_ok(e_t) == 1) { n = vec_len(e); }
+    t_say("updates", e_t, n);
+    var f_t, f = sysdb_info(db, none);
+    t_say("info", f_t, f);
+    var g_t, g = sysdb_info_many(db, names);
+    n = 0;
+    if (is_ok(g_t) == 1) { n = map_count(g); }
+    t_say("many", g_t, n);
+    println("");
+    return 0;
+}
+
+fn write_tool(dir, name, body) {
+    var p = path_join(dir, str_from(name));
+    write_text(p, j4c("#!/bin/sh\n", body, "\n", ""));
+    sys_chmod(_nous_cstr(p), 493);
+    return 0;
+}
+
+# What sysdb_child prints with the fake tools in `bin` as its whole PATH.
+fn run_sysdb_child(bin): i64 {
+    var self = alloc(4096);
+    var n = sys_readlink("/proc/self/exe", self, 4095);
+    if (n <= 0) { return str_from("no /proc/self/exe"); }
+    store8(self + n, 0);
+    var a = vec_new();
+    vec_push(a, "/usr/bin/env");
+    vec_push(a, j4c("PATH=", _nous_cstr(bin), "", ""));
+    vec_push(a, self);
+    vec_push(a, "--sysdb-child");
+    var t, v = nous_capture_checked(a, 0);
+    if (is_err_result(t) == 1) { return nous_error_msg(v); }
+    return str_trim(v);
+}
+
+# Each sysdb query against tools that fail, and against tools that only say
+# "nothing matched". The statuses are the ones measured on Debian and Ubuntu
+# (src/sysdb.cyr, "queries").
+fn test_sysdb_exit_status() {
+    test_group("sysdb_exit_status");
+    var d = mkdir_test();
+    # Healthy tools, unknown names.
+    write_tool(d, "dpkg-query", "case \"$*\" in *zz-none*) exit 1;; esac\nprintf 'bash\\t5.2\\t7000\\tinstalled\\n'");
+    write_tool(d, "apt-cache", "case $1 in show) echo 'E: No packages found' >&2; exit 100;; esac");
+    write_tool(d, "apt-get", "echo 'Reading package lists...'");
+    var all_ok = str_from("list=ok:1 get=ok:0 is=ok:0 search=ok:0 updates=ok:0 info=ok:0 many=ok:0");
+    assert_str_eq(run_sysdb_child(d), all_ok, "an ordinary \"not found\" is not an error");
+    # A dpkg database and an apt cache that cannot be read. `apt-cache show`
+    # exits as it does for an unknown name, so those two cannot tell.
+    write_tool(d, "dpkg-query", "echo 'dpkg-query: error: parsing file' >&2\nexit 2");
+    write_tool(d, "apt-cache", "echo 'E: Unable to parse package file' >&2\nexit 100");
+    write_tool(d, "apt-get", "echo 'Reading package lists...'\nexit 100");
+    assert_str_eq(run_sysdb_child(d), str_from("list=err get=err is=err search=err updates=err info=ok:0 many=ok:0"),
+      "a failed tool is an error");
+    # Output first, then a failure: never a partial answer.
+    write_tool(d, "dpkg-query", "printf 'bash\\t5.2\\t7000\\tinstalled\\n'\nkill -9 $$");
+    write_tool(d, "apt-cache", "printf 'Package: zz-none\\nVersion: 1\\n'\nexit 100");
+    write_tool(d, "apt-get", "echo 'Inst bash [5.1] (5.2 x [amd64])'\nexit 100");
+    assert_str_eq(run_sysdb_child(d), str_from("list=err get=err is=err search=err updates=err info=err many=err"),
+      "partial output of a failed tool is an error");
+    rm_rf(d);
+}
+
+fn assert_str_eq(got, want, msg) {
+    if (str_eq(got, want) == 0) { print("  got:  ", 8); str_println(got); print("  want: ", 8); str_println(want); }
+    assert_eq(str_eq(got, want), 1, msg);
+    return 0;
+}
+
 fn main() {
     alloc_init();
     args_init();
+    # test_sysdb_exit_status runs this binary again, with fake tools on PATH.
+    if (argc() == 2 && streq(argv(1), "--sysdb-child") == 1) { return sysdb_child(); }
     test_detect_source();
     test_validate_name();
     test_source_display();
@@ -3046,6 +3393,12 @@ fn main() {
     test_integration_apt();
     test_cyml_parse_sections();
     test_sysdb_unavailable();
+    test_stat_helpers();
+    test_scan_no_problems();
+    test_scan_bad_manifests();
+    test_scan_unreadable_dirs();
+    test_capture_checked();
+    test_sysdb_exit_status();
     return assert_summary();
 }
 

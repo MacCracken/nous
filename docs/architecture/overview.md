@@ -24,7 +24,8 @@ src/
   updates.cyr         Update detection: apt leg + a pluggable lookup per source
 
 tests/
-  nous.tcyr           Test suite (786 assertions)
+  nous.tcyr           Test suite (858 assertions)
+  agnos.tcyr          Portable suite (31): Linux in CI, agnos by hand
   nous.bcyr           Benchmarks (28 benches)
   nous.fcyr           Fuzz smoke harness
   fuzz_*.fcyr         Mutation fuzz targets: cyml, json, version, apt, lock (5)
@@ -35,7 +36,7 @@ dist/
 ```
 
 Every `src/*.cyr` function carries an explicit return type: `: Result` for the
-35 that return `Ok(..)` / `Err(..)` (1.7.2), `: i64` for the rest (1.6.0). Every public
+37 that return `Ok(..)` / `Err(..)`, `: i64` for the rest (1.6.0). Every public
 function has a one-line doc comment, which `cyrius doc src/<module>.cyr` prints
 and CI enforces per module (1.6.0). `lib/` (stdlib) is gitignored — resolved from
 the version-pinned `~/.cyrius/versions/<v>/lib/` snapshot, not committed.
@@ -55,7 +56,7 @@ the version-pinned `~/.cyrius/versions/<v>/lib/` snapshot, not committed.
 1. Consumer (ark) calls `resolver_resolve(r, name)` or `resolver_search(r, query)`
 2. Resolver applies the configured Strategy to determine source order
 3. Each source is queried in order:
-   - **System**: runs `apt-cache` / `dpkg-query` (array-form, absolute path) via `nous_capture`
+   - **System**: runs `apt-cache` / `dpkg-query` (array-form, absolute path) via `nous_capture_checked`
    - **Marketplace**: reads `installed/<pkg>/manifest.json` from the registry directory
    - **Flutter**: checks marketplace packages with `runtime: "flutter"`
 4. First match (or all matches for `SearchAll`) is returned as a ResolvedPkg
@@ -99,10 +100,14 @@ listed at the top of `src/types.cyr`.
   carried on the ResolvedPkg (`nous_rp_checksum`): apt's `SHA256` and a
   recipe's `sha256`. A changed one under the same version is drift
   ([ADR-0009](../adr/0009-lockfile-checksums.md)).
-- **Child processes** — every apt/dpkg query goes through `nous_capture*`
-  (`src/command.cyr`), which captures the complete output as an owned Str. It
-  returns `Err(NOUS_ERR_COMMAND_EXEC)` past 16 MiB or on an idle-deadline cut,
-  never a partial result.
+- **Child processes** — every apt/dpkg query goes through
+  `nous_capture_checked` (`src/command.cyr`), which captures the complete output
+  as an owned Str. It returns `Err(NOUS_ERR_COMMAND_EXEC)` past 16 MiB, on an
+  idle-deadline cut, or when the command fails, never a partial result.
+- **Targets** — every `stat` goes through the stdlib's `xstat` (or `_nous_lstat`)
+  and reads the target's own `STAT_*` offsets. agnos's call takes the path's
+  length and fills a different record, so a raw `SYS_STAT` fails there without a
+  word. `tests/agnos.tcyr` is the suite to run on agnos.
 - **Smoke binary** — `[build] entry = src/main.cyr` → `build/nous`; a runtime
   self-check ("all smoke checks passed"). `modules` lives under `[lib]`, never
   `[build]` (the latter auto-prepends and bloats the binary).
@@ -122,7 +127,7 @@ listed at the top of `src/types.cyr`.
 - **Source-agnostic types**: ResolvedPkg / InstalledPkg are the same regardless of source.
 - **Stub registry**: LocalRegistry is intentionally minimal — it will be replaced by the real mela marketplace client.
 - **Manual struct layout**: all types use `alloc`+`store64` constructors with `load64` accessor functions. That dates from early Cyrius, where struct literals worked only in `main()`; Cyrius 6.x has full structs, and adopting them is not scheduled.
-- **Custom `our_is_dir()`**: one `stat` syscall. The stdlib `is_dir()` works (checked in 1.5.2), but it opens and reads the directory, and nous calls this once per directory entry.
+- **Custom `our_is_dir()`**: one `stat` syscall. It takes a C string, where the stdlib's `is_dir()` takes a Str.
 - **`dir_list()` takes Str**: fs.cyr's `dir_list` expects Str type arguments, not C strings.
 
 ## Future Modules (planned)

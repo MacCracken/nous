@@ -1,0 +1,211 @@
+# nous on agnos: the paths that go through a target's own stat, directory listing
+# and process calls. The same file builds and passes on Linux, so the expected
+# answers are the ones Linux gives:
+#
+#   cyrius test tests/agnos.tcyr                          # Linux
+#   cyrius build --agnos tests/agnos.tcyr build/nous-agnos-test
+#   /bin/nous-agnos-test                                  # on the agnos kernel
+#
+# tests/nous.tcyr cannot stand in for this: it uses Linux-only calls, so it does
+# not build for agnos, and a wrong agnos stat passes every test on Linux. With
+# nous 1.7.4's stat calls, 10 of these checks fail on agnos and none on Linux. It
+# writes under /tmp and cleans up after itself. An optional argument names a marketplace directory
+# to list at the end: `nous-agnos-test /var/lib/agnos/marketplace`.
+
+include "src/nous.cyr"
+
+# A directory of this run's own.
+var root = 0;
+
+fn concat(a, b): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, a);
+    str_builder_add_cstr(sb, b);
+    return str_builder_build(sb);
+}
+
+fn at(name): i64 { return path_join(root, str_from(name)); }
+
+fn put_dir(name) { return xmkdir_p(_nous_cstr(at(name)), 493); }
+
+fn put_file(name, text) { return file_write_all(_nous_cstr(at(name)), text, strlen(text)); }
+
+fn test_stat() {
+    test_group("stat");
+    assert_eq(our_is_dir(_nous_cstr(at("none"))), 0, "a missing path is not a directory");
+    assert_eq(our_is_dir(_nous_cstr(root)), 1, "a directory is one");
+    put_file("five", "12345");
+    var f = _nous_cstr(at("five"));
+    assert_eq(our_is_dir(f), 0, "a file is not a directory");
+    assert_eq(file_stat_size(f), 5, "a file's size");
+    # 2020-01-01: any real clock is past it, and neither a size nor a mode is.
+    assert(file_mtime(f) > 1577836800, "a file's mtime");
+}
+
+fn test_registry() {
+    test_group("registry");
+    put_dir("mkt/installed/acme-scanner");
+    put_file("mkt/installed/acme-scanner/manifest.json",
+      "{\"agent\":{\"name\":\"acme/scanner\",\"version\":\"1.2.0\"},\"dependencies\":{},\"runtime\":\"native\"}");
+    put_dir("cache");
+    var r_t, r = resolver_new(at("mkt"), at("cache"));
+    assert_eq(is_ok(r_t), 1, "resolver");
+    var pkgs = nous_registry_list(rs_reg(r));
+    assert_eq(vec_len(pkgs), 1, "the installed package is listed");
+    assert_eq(vec_len(nous_registry_problems(rs_reg(r))), 0, "with no problems");
+    if (vec_len(pkgs) == 1) {
+        var p = vec_get(pkgs, 0);
+        assert_eq(mp_size(p), 88, "its size is the manifest's");
+        assert(mp_at(p) > 1577836800, "its date is the manifest's mtime");
+    }
+    var v_t, v = resolver_resolve(r, str_from("acme/scanner"));
+    assert_eq(is_ok(v_t), 1, "resolve");
+    assert(v != 0, "it resolves by name");
+    if (v != 0) {
+        assert_eq(rp_src(v), SOURCE_MARKETPLACE, "from the marketplace");
+        assert(str_eq(rp_ver(v), str_from("1.2.0")), "at its version");
+    }
+}
+
+fn test_problems() {
+    test_group("registry_problems");
+    put_dir("mkt/installed/broken");
+    put_file("mkt/installed/broken/manifest.json", "{\"agent\":");
+    put_dir("mkt/installed/half-removed");
+    var t, reg = registry_new(at("mkt"));
+    assert_eq(vec_len(nous_registry_list(reg)), 1, "the readable package is still listed");
+    var probs = nous_registry_problems(reg);
+    assert_eq(vec_len(probs), 1, "the broken manifest is reported");
+    if (vec_len(probs) == 1) {
+        assert_eq(ne_kind(vec_get(probs, 0)), NOUS_ERR_INVALID_MANIFEST, "as an invalid manifest");
+        str_println(nous_error_msg(vec_get(probs, 0)));
+    }
+    put_file("mkt2", "a file where the marketplace directory should be");
+    var t2, reg2 = registry_new(at("mkt2"));
+    assert_eq(vec_len(nous_registry_problems(reg2)), 1, "a marketplace directory that is a file");
+    var t3, reg3 = registry_new(at("absent"));
+    assert_eq(vec_len(nous_registry_problems(reg3)), 0, "an absent one is only empty");
+}
+
+fn test_recipes() {
+    test_group("recipes");
+    put_dir("zugot/base");
+    put_file("zugot/base/dbus.cyml", "[package]\nname = \"dbus\"\nversion = \"1.14\"\n");
+    var db = recipe_db_load(at("zugot"));
+    assert_eq(recipe_db_count(db), 1, "a recipe is loaded");
+}
+
+# This program again, as `self mode [arg]`, with PATH=<path> as its environment.
+fn child(mode, arg, path): i64 {
+    var a = vec_new();
+    vec_push(a, argv(0));
+    vec_push(a, mode);
+    vec_push(a, arg);
+    var e = vec_new();
+    vec_push(e, _nous_cstr(concat("PATH=", _nous_cstr(path))));
+    return exec_env(a, e);
+}
+
+fn test_tools() {
+    test_group("tools");
+    var self = argv(0);
+    assert_eq(_nous_is_exec_file(self), 1, "this program is a tool");
+    assert_eq(_nous_is_exec_file(_nous_cstr(root)), 0, "a directory is not");
+    assert_eq(_nous_is_exec_file(_nous_cstr(at("none"))), 0, "a missing file is not");
+    var name = _nous_cstr(path_basename(str_from(self)));
+    var dir = path_dirname(str_from(self));
+    assert_eq(child("--which", name, dir), 0, "which_path finds it on PATH");
+    assert_eq(child("--which", "nous-no-such-tool", dir), 1, "and not a name that is not there");
+}
+
+fn capture(mode, arg, none_code): Result {
+    var a = vec_new();
+    vec_push(a, argv(0));
+    vec_push(a, mode);
+    vec_push(a, arg);
+    return nous_capture_checked(a, none_code);
+}
+
+fn test_exit_status() {
+    test_group("exit_status");
+    var a_t, a = capture("--say", "0", 0);
+    assert_eq(is_ok(a_t), 1, "exit 0 is Ok");
+    if (is_ok(a_t) == 1 && a != 0) { assert(str_eq(a, str_from("said\n")), "with the output"); }
+    var b_t, b = capture("--say", "2", 0);
+    assert_eq(is_err_result(b_t), 1, "exit 2 is Err");
+    if (is_err_result(b_t) == 1) { str_println(nous_error_msg(b)); }
+    var c_t, c = capture("--exit", "1", 1);
+    assert_eq(is_ok(c_t), 1, "none_code with no output is Ok");
+    assert_eq(c, 0, "Ok(0)");
+    var n = vec_new();
+    vec_push(n, "/nonexistent/nous-no-such-tool");
+    var d_t, d = nous_capture_checked(n, 0);
+    assert_eq(is_err_result(d_t), 1, "a command that cannot start is Err");
+    if (is_err_result(d_t) == 1) { str_println(nous_error_msg(d)); }
+}
+
+# Remove `path` (a Str) and everything under it. This program makes no links.
+fn rm_tree(path) {
+    var cp = _nous_cstr(path);
+    if (our_is_dir(cp) == 0) { xunlink(cp); return 0; }
+    var e = dir_list(path);
+    var i = 0;
+    while (i < vec_len(e)) { rm_tree(path_join(path, vec_get(e, i))); i = i + 1; }
+    xrmdir(cp);
+    return 0;
+}
+
+# `name version` for every package in the marketplace directory `dir`, then its problems.
+fn list_marketplace(dir) {
+    var t, reg = registry_new(str_from(dir));
+    var pkgs = nous_registry_list(reg);
+    var probs = nous_registry_problems(reg);
+    print("marketplace ", 12);
+    print(dir, strlen(dir));
+    print(": ", 2);
+    str_print(str_from_int(vec_len(pkgs)));
+    print(" package(s), ", 13);
+    str_print(str_from_int(vec_len(probs)));
+    println(" problem(s)");
+    var i = 0;
+    while (i < vec_len(pkgs)) {
+        print("  ", 2);
+        str_print(mpkg_name(vec_get(pkgs, i)));
+        print(" ", 1);
+        str_println(mpkg_version(vec_get(pkgs, i)));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < vec_len(probs)) {
+        print("  ", 2);
+        str_println(nous_error_msg(vec_get(probs, i)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    args_init();
+    if (argc() == 3) {
+        if (streq(argv(1), "--which") == 1) { return which_path(argv(2)) == 0; }
+        if (streq(argv(1), "--say") == 1) { println("said"); return str_to_int(str_from(argv(2))); }
+        if (streq(argv(1), "--exit") == 1) { return str_to_int(str_from(argv(2))); }
+    }
+    root = concat("/tmp/nous-agnos-test-", _nous_cstr(str_from_int(sys_getpid())));
+    # agnos reuses pids, so a run that died may have left this very directory.
+    rm_tree(root);
+    xmkdir_p(_nous_cstr(root), 493);
+    test_stat();
+    test_registry();
+    test_problems();
+    test_recipes();
+    test_tools();
+    test_exit_status();
+    rm_tree(root);
+    if (argc() == 2) { list_marketplace(argv(1)); }
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(SYS_EXIT, exit_code);

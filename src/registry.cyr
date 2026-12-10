@@ -77,13 +77,160 @@ fn parse_manifest_file(file_path): i64 {
     return nous_manifest_from_json(content);
 }
 
+# ---- scan problems (1.7.5) --------------------------------------------
+#
+# A scan used to skip a directory it could not open and a manifest it could not
+# parse without a word, so a partial registry looked complete. Each one is now
+# recorded as a NousError:
+#
+#   NOUS_ERR_REGISTRY_IO       the path could not be read (it, or its target)
+#   NOUS_ERR_INVALID_MANIFEST  manifest.json was read, or could be, and is not one
+#
+# with the path as `ne_msg` and the reason as `ne_detail`. The scan itself is
+# unchanged: it still returns every package it could read.
+
+# Append NousError{kind, path, detail} to the vec `problems`; returns 0.
+fn _nous_scan_problem(problems, kind, path, detail): i64 {
+    vec_push(problems, nous_error_new(kind, path, detail));
+    return 0;
+}
+
+# `what`, then " (errno N)" when the failed call's negative result `err` carries
+# one. agnos has no errno: its calls answer a bare -1.
+fn _nous_errno_detail(what, err): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, what);
+    if (err < 0 - 1) {
+        str_builder_add_cstr(sb, " (errno ");
+        str_builder_add_int(sb, 0 - err);
+        str_builder_add_cstr(sb, ")");
+    }
+    return str_builder_build(sb);
+}
+
+# 1 when stat's negative result `err` means nothing is at the path: ENOENT, or
+# ENOTDIR (a parent is a file). agnos has no errno and no permission model, so
+# there every failure reads as "not there".
+fn _nous_stat_absent(err): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    return 1;
+    #endif
+    #ifndef CYRIUS_TARGET_AGNOS
+    if (err == 0 - 2 || err == 0 - 20) { return 1; }
+    return 0;
+    #endif
+}
+
+# Why the Str `path` cannot be stat'd (a Str), or 0 when it can be, or when
+# nothing is there. A symbolic link to nothing IS something: an installed/ on a
+# volume that is not mounted must not read as an empty registry.
+fn _nous_stat_gap(path): i64 {
+    var cp = _nous_cstr(path);
+    var st[144];
+    var r = xstat(cp, &st);
+    if (r >= 0) { return 0; }
+    if (_nous_stat_absent(r) == 0) { return _nous_errno_detail("cannot be read", r); }
+    if (_nous_lstat(cp, &st) >= 0) { return str_from("a symbolic link whose target is missing"); }
+    return 0;
+}
+
+# 1 when something that is not a directory is at the Str `path`.
+fn _nous_is_non_dir(path): i64 {
+    var st[144];
+    if (xstat(_nous_cstr(path), &st) < 0) { return 0; }
+    if ((load32(&st + STAT_MODE) & 61440) == 16384) { return 0; }
+    return 1;
+}
+
+# `path` should be a directory and the scan could not use it: record why, if it
+# is there at all. Returns 1 when it recorded a problem.
+fn _nous_dir_problem(path, problems): i64 {
+    var gap = _nous_stat_gap(path);
+    if (gap == 0 && _nous_is_non_dir(path) == 1) { gap = str_from("not a directory"); }
+    if (gap == 0) { return 0; }
+    _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, path, gap);
+    return 1;
+}
+
+# Record why <pdir>/manifest.json gave no Manifest. Called only after
+# parse_manifest_file refused it, so a healthy scan pays nothing for this.
+#
+# Not a problem: a stray file in installed/, a directory with no manifest.json,
+# and anything that has gone by now (a package being removed).
+fn _nous_entry_problem(pdir, mpath, problems): i64 {
+    if (our_is_dir(_nous_cstr(pdir)) == 0) {
+        if (_nous_is_non_dir(pdir) == 0) { _nous_dir_problem(pdir, problems); }
+        return 0;
+    }
+    # The listing, not a stat of the manifest, says whether there is one: it also
+    # sees a manifest.json that is a dangling link, and it fails by itself when
+    # the directory cannot be opened.
+    var names = vec_new();
+    var lr = dir_list_checked(pdir, names);
+    if (lr < 0) {
+        return _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, pdir,
+          _nous_errno_detail("cannot list the directory", lr));
+    }
+    var has = 0;
+    var i = 0;
+    while (i < vec_len(names)) {
+        if (str_eq_cstr(vec_get(names, i), "manifest.json") == 1) { has = 1; }
+        i = i + 1;
+    }
+    if (has == 0) { return 0; }
+    var gap = _nous_stat_gap(mpath);
+    if (gap != 0) { return _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, mpath, gap); }
+    var st[144];
+    var cm = _nous_cstr(mpath);
+    if (xstat(cm, &st) < 0) { return 0; }
+    if ((load32(&st + STAT_MODE) & 61440) != 32768) {
+        return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_from("not a regular file"));
+    }
+    var sz = load64(&st + STAT_SIZE);
+    if (sz == 0) {
+        return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_from("the file is empty"));
+    }
+    if (sz > NOUS_FILE_MAX) {
+        var sb = str_builder_new();
+        str_builder_add_int(sb, sz);
+        str_builder_add_cstr(sb, " bytes is over the ");
+        str_builder_add_int(sb, NOUS_FILE_MAX);
+        str_builder_add_cstr(sb, "-byte limit");
+        return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_builder_build(sb));
+    }
+    var fd = file_open(cm, 0, 0);
+    if (fd < 0) {
+        return _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, mpath, _nous_errno_detail("cannot be opened", fd));
+    }
+    file_close(fd);
+    if (_nous_read_file(mpath, NOUS_FILE_MAX) == 0) {
+        return _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, mpath, str_from("cannot be read whole"));
+    }
+    return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_from("not a JSON object"));
+}
+
+# What it could not read is left out; nous_scan_installed_checked says what that was.
+#
 # Read every <base_dir>/installed/<pkg>/manifest.json; a byte-sorted vec of InstalledMPkg.
-fn scan_installed(base_dir): i64 {
+fn scan_installed(base_dir): i64 { return nous_scan_installed_checked(base_dir, vec_new()); }
+
+# No marketplace directory, or one without installed/, is an empty registry and
+# not a problem: a fresh system has neither. An entry name holding ".." or "/" is
+# refused on purpose, so it is not a problem either.
+#
+# scan_installed, and one NousError pushed onto the vec `problems` for each path it could not read.
+fn nous_scan_installed_checked(base_dir, problems): i64 {
     var pkgs = vec_new();
     var idir = path_join(base_dir, str_from("installed"));
-    var cd = _nous_cstr(idir);
-    if (our_is_dir(cd) == 0) { return pkgs; }
-    var entries = dir_list(idir);
+    if (our_is_dir(_nous_cstr(idir)) == 0) {
+        if (_nous_dir_problem(idir, problems) == 0) { _nous_dir_problem(base_dir, problems); }
+        return pkgs;
+    }
+    var entries = vec_new();
+    var lr = dir_list_checked(idir, entries);
+    if (lr < 0) {
+        _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, idir, _nous_errno_detail("cannot list the directory", lr));
+    }
     # Byte order (1.5.3), not the filesystem's listing order. With two
     # directories carrying the same manifest name, the first is the one
     # registry_get returns, on every machine.
@@ -106,6 +253,8 @@ fn scan_installed(base_dir): i64 {
             var sz = dir_size_recursive(pdir);
             var mt = file_mtime(cm);
             vec_push(pkgs, installed_mpkg_new(manifest, sz, pdir, mt));
+        } else {
+            _nous_entry_problem(pdir, mpath, problems);
         }
         i = i + 1;
     }
@@ -121,11 +270,19 @@ fn registry_new(base_dir): Result {
     # the recipe DB. (Previously this hard-errored, which forced callers to
     # return a sentinel resolver and then deref a non-error payload — a
     # SIGSEGV on any host without the marketplace dir.)
-    if (our_is_dir(_nous_cstr(base_dir)) == 0) {
-        return Ok(registry_make(base_dir, vec_new()));
-    }
-    return Ok(registry_make(base_dir, scan_installed(base_dir)));
+    #
+    # A registry that could only be read in part is Ok too, with what it could
+    # read; nous_registry_problems says what is missing.
+    var reg = registry_make(base_dir, vec_new());
+    registry_reload(reg);
+    return Ok(reg);
 }
+
+# A caller that reports "not installed" or a package count from a registry
+# should check this first: with problems, that answer may be wrong.
+#
+# What reg's last scan could not read, a vec of NousError in scan order; empty when the registry is complete.
+fn nous_registry_problems(reg): i64 { return load64(reg + 16); }
 
 # InstalledMPkgs whose name or description contains Str query (substring), in byte order.
 fn registry_search(reg, query): i64 {
@@ -168,11 +325,12 @@ fn nous_registry_list(reg): i64 { return rg_pkgs(reg); }
 #deprecated("use nous_registry_list; registry_list collides with bote/hoosh/szal/thoth (removed in 2.0.0)")
 fn registry_list(reg): i64 { return nous_registry_list(reg); }
 
-# Rescan the registry directory in place, replacing its package list.
+# Rescan the registry directory in place, replacing its package list and its problems.
 fn registry_reload(reg): i64 {
-    var dir = rg_dir(reg);
-    var new_pkgs = scan_installed(dir);
-    store64(reg + 8, new_pkgs);
+    var problems = vec_new();
+    store64(reg + 8, nous_scan_installed_checked(rg_dir(reg), problems));
+    store64(reg + 16, problems);
+    return 0;
 }
 
 # Stub — real implementation lives in mela. Kept for interface parity.
