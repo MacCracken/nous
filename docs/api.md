@@ -1,6 +1,6 @@
 # Nous API Reference
 
-> **Version**: 1.7.3 | **Language**: Cyrius 6.7.18 (pinned in `cyrius.cyml`)
+> **Version**: 1.7.6 | **Language**: Cyrius 6.7.24 (pinned in `cyrius.cyml`)
 >
 > **In-tree:** `include "src/nous.cyr"` (the barrel). **As a dependency:** pull
 > `dist/nous.cyr` (see [ADR 0002](adr/0002-flat-modules-dist-bundle.md)), and
@@ -235,7 +235,8 @@ var ip_t, ip = registry_install_package(reg, str_from("/tmp/pkg.tar"), 0);
 problems, that answer may be wrong. Each one is `NOUS_ERR_REGISTRY_IO` (the path, or
 what it links to, cannot be read) or `NOUS_ERR_INVALID_MANIFEST` (`manifest.json` is
 empty, over `NOUS_FILE_MAX`, not a regular file, or not a JSON object), with the path
-in `ne_msg` and the reason in `ne_detail`.
+in `ne_msg` and the reason in `ne_detail`. For JSON that does not parse, the reason
+says why and at which byte (1.7.6).
 
 Not problems: no marketplace directory, no `installed/`, a stray file in it, a
 directory with no `manifest.json`, and an entry name holding `..` (refused on purpose).
@@ -290,8 +291,10 @@ query is `Ok` with an empty or 0 value.
 A query whose tool **fails** is the same `Err` (1.7.5), so a dpkg database that cannot be read
 is not an empty system. A name the tool does not know is not a failure: it stays
 `Ok(0)`, although `dpkg-query -W NAME` exits 1 for it and `apt-cache show` exits 100.
-⚠ `apt-cache show` also exits 100 when apt's cache cannot be opened, so `sysdb_info` and
-`sysdb_info_many` answer "not found" then. `src/sysdb.cyr` has the measured statuses.
+`apt-cache show` also exits 100 when apt's cache cannot be opened. So when it prints
+nothing, `sysdb_info` and `sysdb_info_many` run `apt-cache pkgnames .` too, which exits 0
+when the cache opens, and return its `Err` when it does not (1.7.6; "not found" until then).
+`src/sysdb.cyr` has the measured statuses.
 
 ### Child-output capture
 
@@ -314,7 +317,7 @@ var t3, out3 = nous_cmd_capture(str_from("echo hi"));     # via /bin/sh -c
 var t4, out4 = nous_capture_checked(args, 1);
 
 nous_which_exists("apt-cache");          # 1 if on PATH, else 0
-which_path("apt-cache");                 # absolute path (cstr) or 0
+which_path("apt-cache");                 # absolute path (cstr) or 0; a name holding a `/` is 0 (1.7.6)
 ```
 
 Limits: `NOUS_CAPTURE_INIT` (65,536) and `NOUS_CAPTURE_MAX` (16,777,216). Each
@@ -629,6 +632,12 @@ if (suggestion != 0) {
 Every public type has a `*_to_json` and a `*_from_json` that roundtrips every
 field (1.5.3). Strings are escaped on output (`"`, `\`, control characters) and
 decoded on input, by the stdlib escaper and bayan's JSON parser.
+
+JSON is UTF-8, and since 1.7.6 (bayan 1.11.7) a document that is not, or that has a raw
+control character in a string, is refused on input: 0, as for any other malformed text.
+On output, each byte of a string that is not UTF-8 is written as U+FFFD, so that one
+field does not come back as it was. A dependency name in a manifest that would then equal
+another one gets more U+FFFD at its end, so none is lost.
 
 ```cyrius
 var json = resolved_to_json(pkg);          var back = resolved_from_json(json);   # 1.7.3: + "checksum" (or null)

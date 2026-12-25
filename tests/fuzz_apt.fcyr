@@ -52,7 +52,7 @@ fn _ap_clean(name): i64 {
 # 46: a checksum taken from apt output is none or in the lockfile form.
 fn _ap_sum_ok(pkg): i64 {
     var c = nous_rp_checksum(pkg);
-    if (c != 0 && _nous_checksum_ok(c) == 0) { syscall(60, 46); }
+    if (c != 0 && _nous_checksum_ok(c) == 0) { syscall(SYS_EXIT, 46); }
     return 0;
 }
 
@@ -68,7 +68,7 @@ fn _ap_case(k): i64 {
         var deps = rp_deps(info);
         var i = 0;
         while (i < vec_len(deps)) {
-            if (_ap_clean(vec_get(deps, i)) == 0) { syscall(60, 41); }
+            if (_ap_clean(vec_get(deps, i)) == 0) { syscall(SYS_EXIT, 41); }
             i = i + 1;
         }
         fz_mix(vec_len(deps));
@@ -108,4 +108,4 @@ fn main(): i64 {
 }
 
 var _ec = main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);

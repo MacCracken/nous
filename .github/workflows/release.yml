@@ -106,7 +106,7 @@ jobs:
           set -e
           echo "$out"
           echo "cyrius test exit code: $rc"
-          echo "$out" | grep -a -E "passed,.*failed" | grep -a -q "0 failed"
+          echo "$out" | grep -a -E "passed,.*failed" | grep -a -q " 0 failed"
 
       - name: Smoke test
         run: ./build/nous | grep -q "all smoke checks passed"

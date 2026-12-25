@@ -26,8 +26,13 @@ fi
 ARG="${1:-}"
 
 echo "=== Running cyrius bench $BENCH_FILE ==="
-OUTPUT=$(cyrius bench "$BENCH_FILE" 2>&1)
+RC=0
+OUTPUT=$(cyrius bench "$BENCH_FILE" 2>&1) || RC=$?
 echo "$OUTPUT"
+if [[ "$RC" != 0 ]]; then
+    echo "error: cyrius bench $BENCH_FILE failed (exit $RC)" >&2
+    exit "$RC"
+fi
 
 # Extract numeric "avg" lines for archival (one per benchmark).
 SUMMARY=$(echo "$OUTPUT" | grep -E 'avg' || true)

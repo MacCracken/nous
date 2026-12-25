@@ -6,7 +6,7 @@ builds a small smoke binary.
 
 ## Prerequisites
 
-- **Cyrius 6.7.18** (pinned in `cyrius.cyml`; the toolchain is the single source
+- **Cyrius 6.7.24** (pinned in `cyrius.cyml`; the toolchain is the single source
   of truth). Install from the [cyrius releases](https://github.com/MacCracken/cyrius/releases).
 - `lib/` (the stdlib) is **not** committed — `cyrius deps` (and `build`/`test`)
   vendor it from the version-pinned snapshot (`~/.cyrius/versions/<pin>/lib/`)
@@ -30,9 +30,9 @@ CYRIUS_DCE=1 cyrius build src/main.cyr build/nous
 ## Test, fuzz, benchmark
 
 ```sh
-cyrius test tests/nous.tcyr     # 858 assertions, expect "0 failed"
+cyrius test tests/nous.tcyr     # 935 assertions, expect "0 failed" (921 without a zugot tree at ../zugot)
 cyrius fuzz --poison=ab tests/  # 6 fuzz harnesses, as CI runs them
-sh scripts/bench-history.sh local   # benchmarks (appends to bench-history.csv)
+./scripts/bench-history.sh local   # benchmarks (appends to bench-history.csv)
 ```
 
 ## Cleanliness (mirror of CI)
@@ -61,17 +61,19 @@ git diff --exit-code dist/nous.cyr   # must be in sync
 ## Consuming nous (for ark and other downstreams)
 
 Pull the bundle as a single dependency module (preferred), supplying the stdlib
-surface yourself (the bundle does not embed stdlib):
+surface and bayan's TOML and JSON functions yourself (the bundle embeds neither;
+[`docs/api.md`](../api.md) says how):
 
 ```toml
 # in the consumer's cyrius.cyml
 [deps.nous]
 git = "https://github.com/MacCracken/nous.git"
-tag = "1.2.4"
+tag = "1.7.6"
 modules = ["dist/nous.cyr"]
 ```
 
 Then `include` it, and use the public API (see [`docs/api.md`](../api.md)):
 `resolver_new`, `resolver_resolve`, `resolver_resolve_all`, `resolver_search`,
 `dep_graph_detect_cycle`, `dep_graph_topo_sort`, … Fallible calls return
-`Result` (`Ok`/`Err`) — branch with `is_err_result` and unwrap with `payload`.
+`Result` as two values: `var t, v = f();`, then `is_err_result(t)`, with `v` the
+answer or the error.

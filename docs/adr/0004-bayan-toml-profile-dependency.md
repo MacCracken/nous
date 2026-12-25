@@ -70,5 +70,11 @@ profile.
   the same names.
 - Bumping bayan is now a tag edit in `cyrius.cyml`, independent of the cyrius
   pin. A future cyrius bump no longer drags bayan along.
+- **2026-12-24 (1.7.6): the size reason no longer holds.** bayan 1.11.2 stopped
+  needing the Unicode tables. Measured at cyrius 6.7.24 (bayan 1.11.7, both
+  profiles since 1.5.3), the release build is 29,768 B with the profiles and
+  29,768 B with the full stdlib fold. What is left for the profiles is that bayan
+  moves apart from the cyrius pin. Going back to the fold would drop the one git
+  dependency and its fetch. The decision stands until someone takes it up.
 - Supersedes the 1.2.6 choice to source the records from the stdlib fold's
   `_compat` surface (roadmap v1.2.6).

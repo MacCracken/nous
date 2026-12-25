@@ -24,8 +24,8 @@ src/
   updates.cyr         Update detection: apt leg + a pluggable lookup per source
 
 tests/
-  nous.tcyr           Test suite (858 assertions)
-  agnos.tcyr          Portable suite (31): Linux in CI, agnos by hand
+  nous.tcyr           Test suite (935 assertions)
+  agnos.tcyr          Portable suite (43): Linux in CI, agnos by hand
   nous.bcyr           Benchmarks (28 benches)
   nous.fcyr           Fuzz smoke harness
   fuzz_*.fcyr         Mutation fuzz targets: cyml, json, version, apt, lock (5)
@@ -111,7 +111,7 @@ listed at the top of `src/types.cyr`.
 - **Smoke binary** — `[build] entry = src/main.cyr` → `build/nous`; a runtime
   self-check ("all smoke checks passed"). `modules` lives under `[lib]`, never
   `[build]` (the latter auto-prepends and bloats the binary).
-- **Toolchain** — pinned to Cyrius 6.7.18 in `cyrius.cyml`. Release ships
+- **Toolchain** — pinned to Cyrius 6.7.24 in `cyrius.cyml`. Release ships
   `nous-<tag>.cyr` (the bundle), the x86_64 binary, a source tarball, and
   `SHA256SUMS`. The binary is **not** stripped (corrupts a cyrius raw ELF).
 - Rationale: see [ADR-0002](../adr/0002-flat-modules-dist-bundle.md).

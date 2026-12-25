@@ -71,8 +71,9 @@ jobs:
 
       - name: Resolve dependencies
         # Vendors the stdlib leaves from the pinned snapshot, plus (since 1.5.1)
-        # the one git dep: `[deps.bayan]` → lib/bayan-toml.cyr, fetched over
-        # https at tag 1.11.1 and checked against the commit in cyrius.lock.
+        # the one git dep: `[deps.bayan]` → lib/bayan-toml.cyr and
+        # lib/bayan-json.cyr, fetched over https at the tag in cyrius.cyml and
+        # checked against the commit in cyrius.lock.
         run: cyrius deps
 
       - name: Lint
@@ -181,7 +182,7 @@ jobs:
           set -e
           echo "$out"
           echo "cyrius test exit code: $rc"
-          echo "$out" | grep -a -E "passed,.*failed" | grep -a -q "0 failed"
+          echo "$out" | grep -a -E "passed,.*failed" | grep -a -q " 0 failed"
 
       - name: Portable suite (Linux) and the agnos builds
         # tests/agnos.tcyr checks the paths that go through a target's own stat,
@@ -209,10 +210,14 @@ jobs:
         run: cyrius fuzz --poison=ab tests/
 
       - name: Bench
-        # Non-fatal: numbers go to bench-history.csv and the artifact upload.
+        # Non-fatal: numbers go to bench-history.csv and the artifact upload. A run
+        # that failed leaves a warning, because nothing else would show it.
         run: |
           if [ -x scripts/bench-history.sh ]; then
-            sh scripts/bench-history.sh "ci-${GITHUB_SHA::7}" || true
+            # By its own `#!`: it is a bash script. `sh` is dash on the runner, which
+            # does not know BASH_SOURCE, and no benchmark runs.
+            ./scripts/bench-history.sh "ci-${GITHUB_SHA::7}" ||
+              echo "::warning::the benchmarks failed (exit $?): no rows in bench-history.csv"
           else
             cyrius bench tests/nous.bcyr 2>&1 | tee bench-output.txt || true
           fi

@@ -42,6 +42,14 @@ fn test_stat() {
     assert(file_mtime(f) > 1577836800, "a file's mtime");
 }
 
+fn test_mkdir() {
+    test_group("mkdir_str");
+    # The call takes the path's length on agnos, not a mode.
+    assert_eq(mkdir_str(at("made")), 0, "it answers 0");
+    assert_eq(our_is_dir(_nous_cstr(at("made"))), 1, "and makes the directory");
+    assert(mkdir_str(at("made")) < 0, "a directory that is there already is an error");
+}
+
 fn test_registry() {
     test_group("registry");
     put_dir("mkt/installed/acme-scanner");
@@ -109,22 +117,25 @@ fn child(mode, arg, path): i64 {
 fn test_tools() {
     test_group("tools");
     var self = argv(0);
-    assert_eq(_nous_is_exec_file(self), 1, "this program is a tool");
-    assert_eq(_nous_is_exec_file(_nous_cstr(root)), 0, "a directory is not");
-    assert_eq(_nous_is_exec_file(_nous_cstr(at("none"))), 0, "a missing file is not");
     var name = _nous_cstr(path_basename(str_from(self)));
     var dir = path_dirname(str_from(self));
     assert_eq(child("--which", name, dir), 0, "which_path finds it on PATH");
     assert_eq(child("--which", "nous-no-such-tool", dir), 1, "and not a name that is not there");
+    put_dir("tools/nous-dir-tool");
+    assert_eq(child("--which", "nous-dir-tool", at("tools")), 1, "a directory is not a tool");
+    assert_eq(child("--which", name, str_from("bin")), 1, "a relative entry is not searched");
+    assert_eq(child("--which", _nous_cstr(concat("./", name)), dir), 1, "nor is a name with a /");
 }
 
-fn capture(mode, arg, none_code): Result {
+fn self_args(mode, arg): i64 {
     var a = vec_new();
     vec_push(a, argv(0));
     vec_push(a, mode);
     vec_push(a, arg);
-    return nous_capture_checked(a, none_code);
+    return a;
 }
+
+fn capture(mode, arg, none_code): Result { return nous_capture_checked(self_args(mode, arg), none_code); }
 
 fn test_exit_status() {
     test_group("exit_status");
@@ -142,6 +153,67 @@ fn test_exit_status() {
     var d_t, d = nous_capture_checked(n, 0);
     assert_eq(is_err_result(d_t), 1, "a command that cannot start is Err");
     if (is_err_result(d_t) == 1) { str_println(nous_error_msg(d)); }
+}
+
+# A program may put its allocations in a scope (`alloc_push`) and take them back.
+# nous's capture buffer is not one of them.
+fn test_scope() {
+    test_group("allocation_scope");
+    var al = arena_allocator_growable(1048576);
+    alloc_push(al);
+    capture("--say", "0", 0);
+    alloc_pop();
+    reset_via(al);
+    var mine = alloc_via(al, 262144);
+    memset(mine, 0x5A, 262144);
+    var t, v = capture("--say", "0", 0);
+    assert_eq(is_ok(t), 1, "a capture after the scope is Ok");
+    var lost = 0;
+    var i = 0;
+    while (i < 262144) {
+        if (load8(mine + i) != 0x5A) { lost = lost + 1; }
+        i = i + 1;
+    }
+    assert_eq(lost, 0, "and leaves the caller's memory alone");
+}
+
+# More output than the first buffer holds.
+fn test_large_capture() {
+    test_group("large_capture");
+    var t, v = capture("--fill", "70000", 0);
+    assert_eq(is_ok(t), 1, "70,000 bytes is Ok");
+    if (is_ok(t) == 1 && v != 0) { assert_eq(str_len(v), 70000, "all of it"); }
+    # The larger buffer is kept, so the command does not have to run twice again.
+    assert(_nous_cap_init() > 70000, "the next capture starts large enough");
+}
+
+# The buffer is one mapping, not heap memory that each capture takes and never gives back.
+fn test_capture_heap() {
+    test_group("capture_heap");
+    capture("--say", "0", 0);
+    var before = alloc_used();
+    var i = 0;
+    while (i < 20) { capture("--say", "0", 0); i = i + 1; }
+    assert(alloc_used() - before < 65536, "20 small captures take less than one buffer of heap");
+    # 2^50 bytes: more than any machine has.
+    var t, e = nous_capture_n(self_args("--say", "0"), 1 << 50, 1 << 50);
+    assert_eq(is_err_result(t), 1, "no memory for the buffer is Err");
+    var a_t, a = capture("--say", "0", 0);
+    assert_eq(is_ok(a_t), 1, "a capture after that is Ok");
+    if (is_ok(a_t) == 1 && a != 0) { assert(str_eq(a, str_from("said\n")), "with its output"); }
+}
+
+# Print `n` bytes.
+fn fill(n): i64 {
+    var b = alloc(n);
+    memset(b, 120, n);
+    var done = 0;
+    while (done < n) {
+        var w = sys_write(1, b + done, n - done);
+        if (w <= 0) { return 1; }
+        done = done + w;
+    }
+    return 0;
 }
 
 # Remove `path` (a Str) and everything under it. This program makes no links.
@@ -190,18 +262,24 @@ fn main() {
     if (argc() == 3) {
         if (streq(argv(1), "--which") == 1) { return which_path(argv(2)) == 0; }
         if (streq(argv(1), "--say") == 1) { println("said"); return str_to_int(str_from(argv(2))); }
+        if (streq(argv(1), "--fill") == 1) { return fill(str_to_int(str_from(argv(2)))); }
         if (streq(argv(1), "--exit") == 1) { return str_to_int(str_from(argv(2))); }
     }
     root = concat("/tmp/nous-agnos-test-", _nous_cstr(str_from_int(sys_getpid())));
+    # Before anything else has captured, so that its first capture is the first one.
+    test_scope();
     # agnos reuses pids, so a run that died may have left this very directory.
     rm_tree(root);
     xmkdir_p(_nous_cstr(root), 493);
     test_stat();
+    test_mkdir();
     test_registry();
     test_problems();
     test_recipes();
     test_tools();
     test_exit_status();
+    test_large_capture();
+    test_capture_heap();
     rm_tree(root);
     if (argc() == 2) { list_marketplace(argv(1)); }
     return assert_summary();

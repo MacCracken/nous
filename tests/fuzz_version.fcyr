@@ -130,13 +130,13 @@ fn _vr_logic(vt, v): i64 {
     var cor = constraint_parse(str_builder_build(sb));
     var bad = 0;
     if (nous_constraint_error(ca) != 0 || nous_constraint_error(cb) != 0) { bad = 1; }
-    if (bad == 1 && nous_constraint_error(cor) == 0) { syscall(60, 42); }
+    if (bad == 1 && nous_constraint_error(cor) == 0) { syscall(SYS_EXIT, 42); }
     if (bad == 0 && v != 0) {
         var ma = constraint_matches(ca, v);
         var mb = constraint_matches(cb, v);
         var want = 0;
         if (ma == 1 || mb == 1) { want = 1; }
-        if (constraint_matches(cor, v) != want) { syscall(60, 43); }
+        if (constraint_matches(cor, v) != want) { syscall(SYS_EXIT, 43); }
         # AND of two single comparators, for a release version.
         var sa = str_builder_new();
         _vr_cmp_text(sa, vt);
@@ -154,7 +154,7 @@ fn _vr_logic(vt, v): i64 {
         if (nous_constraint_error(c1) == 0 && nous_constraint_error(c2) == 0 && nous_sv_pre(v) == 0) {
             var w = 0;
             if (constraint_matches(c1, v) == 1 && constraint_matches(c2, v) == 1) { w = 1; }
-            if (constraint_matches(cand, v) != w) { syscall(60, 44); }
+            if (constraint_matches(cand, v) != w) { syscall(SYS_EXIT, 44); }
         }
         # A hyphen range is >=A <=B.
         var ha = _vr_ver();
@@ -172,7 +172,7 @@ fn _vr_logic(vt, v): i64 {
         str_builder_add(sd, hb);
         var cde = constraint_parse(str_builder_build(sd));
         if (nous_constraint_error(chy) == 0 && nous_constraint_error(cde) == 0) {
-            if (constraint_matches(chy, v) != constraint_matches(cde, v)) { syscall(60, 45); }
+            if (constraint_matches(chy, v) != constraint_matches(cde, v)) { syscall(SYS_EXIT, 45); }
         }
         fz_mix(want);
     }
@@ -185,35 +185,35 @@ fn _vr_case(k): i64 {
     var c1 = _vr_ct(vt);
     var c2 = _vr_ct(vt);
     var m = constraint_matches(c1, v);
-    if (nous_constraint_error(c1) != 0 && m != 0) { syscall(60, 31); }
-    if (constraints_compatible(c1, c2) != constraints_compatible(c2, c1)) { syscall(60, 32); }
+    if (nous_constraint_error(c1) != 0 && m != 0) { syscall(SYS_EXIT, 31); }
+    if (constraints_compatible(c1, c2) != constraints_compatible(c2, c1)) { syscall(SYS_EXIT, 32); }
     fz_mix(m);
     if (v != 0) {
-        if (nous_sv_pre(v) != 0 && m == 1 && ct_ver(c1) != 0 && nous_sv_pre(ct_ver(c1)) == 0) { syscall(60, 35); }
-        if (m == 1 && constraint_matches(c2, v) == 1 && constraints_compatible(c1, c2) == 0) { syscall(60, 36); }
+        if (nous_sv_pre(v) != 0 && m == 1 && ct_ver(c1) != 0 && nous_sv_pre(ct_ver(c1)) == 0) { syscall(SYS_EXIT, 35); }
+        if (m == 1 && constraint_matches(c2, v) == 1 && constraints_compatible(c1, c2) == 0) { syscall(SYS_EXIT, 36); }
         var v2 = semver_parse(semver_to_str(v));
-        if (v2 == 0 || nous_semver_cmp_pub(v, v2) != 0) { syscall(60, 37); }
+        if (v2 == 0 || nous_semver_cmp_pub(v, v2) != 0) { syscall(SYS_EXIT, 37); }
     }
     _vr_logic(vt, v);
     var x = semver_parse(_vr_ver());
     var y = semver_parse(_vr_ver());
     var z = semver_parse(_vr_ver());
     if (x != 0 && y != 0 && z != 0) {
-        if (semver_cmp(x, x) != 0 || nous_semver_cmp_pub(x, x) != 0) { syscall(60, 38); }
-        if (_sgn(semver_cmp(x, y)) != 0 - _sgn(semver_cmp(y, x))) { syscall(60, 39); }
-        if (_sgn(nous_semver_cmp_pub(x, y)) != 0 - _sgn(nous_semver_cmp_pub(y, x))) { syscall(60, 39); }
-        if (semver_cmp(x, y) <= 0 && semver_cmp(y, z) <= 0 && semver_cmp(x, z) > 0) { syscall(60, 40); }
+        if (semver_cmp(x, x) != 0 || nous_semver_cmp_pub(x, x) != 0) { syscall(SYS_EXIT, 38); }
+        if (_sgn(semver_cmp(x, y)) != 0 - _sgn(semver_cmp(y, x))) { syscall(SYS_EXIT, 39); }
+        if (_sgn(nous_semver_cmp_pub(x, y)) != 0 - _sgn(nous_semver_cmp_pub(y, x))) { syscall(SYS_EXIT, 39); }
+        if (semver_cmp(x, y) <= 0 && semver_cmp(y, z) <= 0 && semver_cmp(x, z) > 0) { syscall(SYS_EXIT, 40); }
         var pxy = nous_semver_cmp_pub(x, y);
-        if (pxy <= 0 && nous_semver_cmp_pub(y, z) <= 0 && nous_semver_cmp_pub(x, z) > 0) { syscall(60, 40); }
-        if (semver_cmp(x, y) != 0 && _sgn(pxy) != _sgn(semver_cmp(x, y))) { syscall(60, 41); }
+        if (pxy <= 0 && nous_semver_cmp_pub(y, z) <= 0 && nous_semver_cmp_pub(x, z) > 0) { syscall(SYS_EXIT, 40); }
+        if (semver_cmp(x, y) != 0 && _sgn(pxy) != _sgn(semver_cmp(x, y))) { syscall(SYS_EXIT, 41); }
         fz_mix(_sgn(pxy) + 1);
     }
     var a = _vr_rand("0123456789.:~-+abzZ");
     var b = _vr_rand("0123456789.:~-+abzZ");
     var ab = _sgn(nous_deb_version_cmp(a, b));
     var ba = _sgn(nous_deb_version_cmp(b, a));
-    if (ab != 0 - ba) { syscall(60, 33); }
-    if (nous_deb_version_cmp(a, a) != 0) { syscall(60, 34); }
+    if (ab != 0 - ba) { syscall(SYS_EXIT, 33); }
+    if (nous_deb_version_cmp(a, a) != 0) { syscall(SYS_EXIT, 34); }
     fz_mix(ab + 1);
     return 0;
 }
@@ -238,4 +238,4 @@ fn main(): i64 {
 }
 
 var _ec = main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);

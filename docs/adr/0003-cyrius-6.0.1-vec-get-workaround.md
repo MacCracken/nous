@@ -11,18 +11,18 @@ or re-evaluated for the same index in one scope appeared to return a wrong
 value, producing silently-incorrect resolution. The decision (this ADR) was to
 bind every typed accessor to a local before re-use, across the `src/` tree, and
 to document each site inline with a pointer to
-[issue 0001](../development/issues/0001-cyrius-6.0.1-vec-get-recompute.md).
+[issue 0001](../development/issues/archived/0001-cyrius-6.0.1-vec-get-recompute.md).
 
 ## Why it was withdrawn
 
-[Issue 0001](../development/issues/0001-cyrius-6.0.1-vec-get-recompute.md) was
+[Issue 0001](../development/issues/archived/0001-cyrius-6.0.1-vec-get-recompute.md) was
 **closed as not-a-defect**. The nested form compiles correctly on both Cyrius
 6.0.1 and 6.0.3; the original reproducer was self-defective (its `dfs` omitted
 the `store64` that the real `detect_cycle_dfs` performs, so it returned `0`
 unconditionally regardless of compiler). Re-nesting every blamed site and
 running the suite gives **271/0 on cycc 6.0.1 _and_ 6.0.3**. The CI failures
 that triggered the investigation were entirely
-[issue 0002](../development/issues/0002-sysdb-exec-bare-name-path.md) (sysdb
+[issue 0002](../development/issues/archived/0002-sysdb-exec-bare-name-path.md) (sysdb
 bare-`argv[0]` PATH bug), which is a real nous bug and is fixed independently.
 
 ## Decision (revised)
@@ -43,6 +43,6 @@ defensive idiom for a defect that does not exist.
 - ADR [0002](0002-flat-modules-dist-bundle.md) (modules + bundle) and
   [0001](0001-result-error-handling.md) (Result error handling) are unaffected.
 - The genuine project-side fix from the same arc —
-  [issue 0002](../development/issues/0002-sysdb-exec-bare-name-path.md)'s
+  [issue 0002](../development/issues/archived/0002-sysdb-exec-bare-name-path.md)'s
   `which_path`/`tool_path` absolute-path resolution — **stands**; it is the real
   repair the 0001 narrative had obscured.

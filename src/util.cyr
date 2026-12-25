@@ -213,7 +213,7 @@ fn _nous_read_file(path, cap): i64 {
 }
 
 # mkdir(2) Str path with mode 0755; returns the syscall result (negative errno on failure).
-fn mkdir_str(path): i64 { sys_mkdir(_nous_cstr(path), 493); }
+fn mkdir_str(path): i64 { return xmkdir(_nous_cstr(path), 493); }
 
 # ===================================================================
 # Artifact checksums (1.7.3, ADR 0009)

@@ -240,7 +240,9 @@ fn _sysdb_parse_info(name, output): i64 {
             var v = _sysdb_field(line, "Version: ");
             if (v != 0) { version = v; }
             var dsc = _sysdb_field(line, "Description: ");
-            if (dsc == 0 && str_starts_with(line, str_from("Description-")) == 1) {
+            # 1.7.6: `Description-md5` is no language. It is the MD5 sum of the English text, and apt prints it after that.
+            if (dsc == 0 && str_starts_with(line, str_from("Description-")) == 1
+              && str_starts_with(line, str_from("Description-md5:")) == 0) {
                 var colon = str_index_of(line, 58);
                 if (colon > 0) { dsc = str_trim(str_sub(line, colon + 1, str_len(line) - colon - 1)); }
             }
@@ -313,17 +315,37 @@ fn _sysdb_parse_info_many(output): i64 {
 #   dpkg-query -W NAME          1, no output        2, no output
 #   dpkg-query -W               0, no output        2, no output
 #   apt-cache show NAME...      100, no output      100, no output
+#   apt-cache pkgnames .        0, no output        100, no output
 #   apt-cache search RE         0, no output        100, no output
 #   apt-get -s dist-upgrade     0                   100 (also: unmet dependencies)
 #
 # dpkg-query(1) documents 1 as "no file or package being found" and 2 as fatal.
-# `apt-cache show` gives 100 for both, and only its stderr, which the capture does
-# not keep, tells them apart. So sysdb_info and sysdb_info_many still answer "not
-# found" when apt's cache cannot be opened. With some names known and some not, or
-# a purely virtual one, apt-cache show exits 0.
+# `apt-cache show` gives 100 for both, so its status cannot say which. With some
+# names known and some not, or a purely virtual one, it exits 0.
+#
+# 1.7.6: when it prints nothing, `apt-cache pkgnames .` is run too. That opens the
+# same cache and prints nothing (no Debian name starts with a dot), and on the same
+# six releases it exited 0 on a healthy system and 100 on a dpkg status file or a
+# sources.list that apt cannot parse. Up to 1.7.5 sysdb_info and sysdb_info_many
+# answered "not found" for both.
 
 var _NOUS_DPKG_NONE = 1;
 var _NOUS_APT_SHOW_NONE = 100;
+
+# Run `args`, an `apt-cache show`: Ok(its output), Ok(0) when apt knows none of the
+# names, Err when it fails or apt's cache cannot be opened.
+fn _sysdb_apt_show(args): Result {
+    var t, v = nous_capture_checked(args, _NOUS_APT_SHOW_NONE);
+    if (is_err_result(t) == 1) { return Err(v); }
+    if (v != 0) { return Ok(v); }
+    var probe = vec_new();
+    vec_push(probe, vec_get(args, 0));
+    vec_push(probe, "pkgnames");
+    vec_push(probe, ".");
+    var p_t, p = nous_capture_checked(probe, 0);
+    if (is_err_result(p_t) == 1) { return Err(p); }
+    return Ok(0);
+}
 
 # Ok(vec of ResolvedPkg): apt packages whose name contains Str query (regex-escaped); Err when the tool fails.
 fn sysdb_search(db, query): Result {
@@ -422,7 +444,7 @@ fn sysdb_info_many(db, names): Result {
             i = i + 1;
         }
         if (count > 0) {
-            var t, output = nous_capture_checked(args, _NOUS_APT_SHOW_NONE);
+            var t, output = _sysdb_apt_show(args);
             if (is_err_result(t) == 1) { return Err(output); }
             var got = _sysdb_parse_info_many(output);
             var keys = _nous_sorted_keys(got);
@@ -445,7 +467,7 @@ fn sysdb_info(db, name): Result {
     vec_push(args, "show");
     vec_push(args, "--no-all-versions");
     vec_push(args, _nous_cstr(name));
-    var out_t, output = nous_capture_checked(args, _NOUS_APT_SHOW_NONE);
+    var out_t, output = _sysdb_apt_show(args);
     if (is_err_result(out_t) == 1) { return Err(output); }
     return Ok(_sysdb_parse_info(name, output));
 }

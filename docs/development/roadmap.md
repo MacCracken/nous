@@ -3,7 +3,7 @@
 What's next for nous. Shipped work is recorded in [CHANGELOG.md](../../CHANGELOG.md),
 not here.
 
-**Current state (1.7.5, cyrius 6.7.18).**
+**Current state (1.7.6, cyrius 6.7.24).**
 - **Resolution:** transitive resolution across system, marketplace, Flutter and
   community sources, with 4 strategies.
 - **Determinism:** byte-ordered everywhere; results never depend on the hash seed.
@@ -23,11 +23,11 @@ not here.
   manifests and JSON via bayan's parser.
 - **Plumbing:** complete child-output capture with a default idle deadline, and
   apt queries batched per breadth-first wave.
-- **Docs:** a one-line doc comment on every public fn (268), checked per module
+- **Docs:** a one-line doc comment on every public fn (272), checked per module
   in CI; every Result-returning fn is declared `: Result`.
-- **Size:** 16 modules, 858 assertions plus 31 that also run on agnos
+- **Size:** 16 modules, 935 assertions plus 43 that also run on agnos
   (`tests/agnos.tcyr`), 28 benchmarks, 6 fuzz harnesses
-  (`--poison=ab`), and a ~45 KB release smoke binary.
+  (`--poison=ab`), and a ~30 KB release smoke binary.
 
 ---
 
@@ -37,7 +37,8 @@ One bite per release (CLAUDE.md task sizing). They are ordered by what each
 one builds on.
 
 - [ ] **Constraint solving on recipe-level deps** (gated on zugot). zugot's
-      `[depends]` lists carry names only (0 constrained entries in the tree), so
+      `[depends]` lists carry names only (0 of 1,574 runtime entries in the tree has
+      a constraint, 2026-12-24), so
       nous has nothing to solve until zugot gains a versioned syntax. That is a
       zugot change first.
 
@@ -47,8 +48,10 @@ nous's share of the **ark v2 sovereignty path**: take apt out of the install
 layer, so `agnova install` works on a box with no apt. The orchestration spine
 is [`agnosticos/docs/development/planning/ark-v2-sovereignty-path.md`](https://github.com/MacCracken/agnosticos/blob/main/docs/development/planning/ark-v2-sovereignty-path.md).
 
-This is host-side Linux work, **not AGNOS-gated**. It is gated only on ark's M0
-`system_backend` seam, which makes a native strategy selectable.
+This is host-side Linux work, **not AGNOS-gated**. ark's M0 `system_backend` seam,
+which makes a native strategy selectable, shipped in ark 1.1.0. What is left to
+wait for is the **signed native index**: its format and its writer are open items
+in zugot's and takumi's roadmaps.
 
 Today:
 - nous resolves marketplace → flutter → sys.
@@ -108,13 +111,8 @@ with a committed lock (1.7.x).
       `Inst` lines) instead of re-deriving `Depends`. That would handle
       alternatives and virtual packages, which are listed in
       `nous_pl_unresolved` today.
-- [ ] **`apt-cache show` that failed reads as "not found".** It exits 100 for both
-      (src/sysdb.cyr). Telling them apart needs its stderr, which the stdlib's
-      capture discards, or a second apt run on every miss.
 - [ ] **`recipe_db_load` skips what it cannot read**, as the registry scan did: a
       category it cannot list and a recipe it cannot parse both disappear.
-- [ ] **Faster capture copy-out.** The stdlib `memcpy` is byte-wise (~2 ns/byte);
-      suggest a word-wise version upstream (decision D11: accepted for now).
 
 ## 2.0.0 backlog (breaking)
 
@@ -127,9 +125,6 @@ with a committed lock (1.7.x).
       JSON decoders that 1.5.3 itself added, which collide with mela (fixed in
       1.7.4). A sweep has to check the new names a release adds, as well as the
       old ones.
-- [ ] Portability: `mkdir_str` passes Linux's `(path, mode)` to `sys_mkdir`, whose
-      second argument is the path's length on agnos. The stdlib's `xmkdir` is the
-      portable call. Only the tests use `mkdir_str`.
 - [ ] A plugin system for additional package sources (likely reshapes the
       resolver API).
 - [ ] A resolver constraint language specification, if it changes the
@@ -182,6 +177,12 @@ with a committed lock (1.7.x).
     again. It then also names each path and the reason.
   - `ark list`, `search`, `status` and `update` now fail when apt or dpkg does.
     They reported nothing installed, or no updates.
+- **ark → nous 1.7.6:** nothing to change. nous's code now needs cyrius 6.7.20 or later
+  (`path_which`), so move ark's pin first.
+  - An apt cache that cannot be opened is an error for a single package too, where
+    ark reported "not found".
+  - A marketplace manifest that is not UTF-8, or has a raw control character in a
+    string, is now one of `nous_registry_problems` instead of a listed package.
 - **ark → nous 1.7.3:** nothing breaks. 1.7.2 locks keep passing.
   - **Locks gain checksums.** A regenerated lock has a `checksum` line for each
     apt package and each recipe with a source hash, and locked mode then
@@ -192,8 +193,9 @@ with a committed lock (1.7.x).
   - **On Debian, the host needs apt's package lists** (`apt-get update`).
     Without them, apt shows no `SHA256`, and a lock made with them reads as
     drift.
-- **zugot:** 43 of 563 recipes have an empty `sha256`, so they lock no
-  checksum (1.7.3). Filling one in pins that recipe's bytes from the next
-  regenerated lock on.
-- **zugot:** the nous recipe (`marketplace/nous.cyml`) is still at 1.2.6. Bump it
-  after each release tag, since it needs the release asset and its checksum.
+- **zugot:** 20 of the 546 recipes lock no checksum (1.7.3; counted 2026-12-24).
+  Four have an empty `sha256`: agnos-edge-agent, abacus, seema and tanur. Filling
+  one in pins that recipe's bytes from the next regenerated lock on. The other 16
+  build from the tree (`local = true`) and have no archive to hash.
+- **zugot:** bump the nous recipe (`marketplace/nous.cyml`, at 1.7.5) after each
+  release tag, since it needs the release asset and its checksum.

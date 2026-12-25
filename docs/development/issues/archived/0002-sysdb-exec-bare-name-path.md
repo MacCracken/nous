@@ -1,7 +1,11 @@
 # 0002 — sysdb: `exec_capture` bare command names never launch (empty envp, no PATH search)
 
-- **Status:** Fixed in nous 1.2.0 (`which_path`/`tool_path` full-path resolution)
-- **Filed:** 2026-05-26
+- **Status:** **CLOSED — fixed in nous 1.2.0** (`which_path`/`tool_path` full-path resolution)
+- **Filed:** 2026-05-26 · **Closed:** 2026-05-26 (nous 1.2.0)
+- **Since then:** 1.5.3 searches only absolute `PATH` entries and accepts only a
+  regular, executable file. 1.7.6 calls the stdlib's `path_which` (cyrius 6.7.20),
+  which has the same rules, in place of nous's own walk. `test_which_exists`,
+  `test_sysdb_exit_status` and CI's apt job cover it.
 - **Severity:** High — the system-package backend silently returned no data
 - **Component:** `src/sysdb.cyr` (via `lib/process.cyr` `exec_capture`)
 - **Pre-existing:** yes — not introduced by the 6.0.1 bump; `exec_capture` is

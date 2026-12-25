@@ -54,22 +54,22 @@ const _LK_CAP = 8192;
 fn _lk_check(lock): i64 {
     var t1 = nous_lock_to_str(lock);
     var pt, again = nous_lock_parse(t1);
-    if (is_err_result(pt) == 1) { syscall(60, 51); }
-    if (str_eq(nous_lock_to_str(again), t1) == 0) { syscall(60, 52); }
-    if (vec_len(nous_lock_diff(lock, lock)) != 0) { syscall(60, 53); }
-    if (vec_len(nous_lock_diff(lock, again)) + vec_len(nous_lock_diff(again, lock)) != 0) { syscall(60, 54); }
+    if (is_err_result(pt) == 1) { syscall(SYS_EXIT, 51); }
+    if (str_eq(nous_lock_to_str(again), t1) == 0) { syscall(SYS_EXIT, 52); }
+    if (vec_len(nous_lock_diff(lock, lock)) != 0) { syscall(SYS_EXIT, 53); }
+    if (vec_len(nous_lock_diff(lock, again)) + vec_len(nous_lock_diff(again, lock)) != 0) { syscall(SYS_EXIT, 54); }
     var js = nous_lock_from_json(nous_lock_to_json(lock));
-    if (js == 0) { syscall(60, 55); }
-    if (vec_len(nous_lock_diff(lock, js)) + vec_len(nous_lock_diff(js, lock)) != 0) { syscall(60, 55); }
+    if (js == 0) { syscall(SYS_EXIT, 55); }
+    if (vec_len(nous_lock_diff(lock, js)) + vec_len(nous_lock_diff(js, lock)) != 0) { syscall(SYS_EXIT, 55); }
     var pkgs = nous_lock_pkgs(lock);
     var i = 0;
     while (i < vec_len(pkgs)) {
         var sum = nous_lp_checksum(vec_get(pkgs, i));
-        if (sum != 0 && _nous_checksum_ok(sum) == 0) { syscall(60, 58); }
+        if (sum != 0 && _nous_checksum_ok(sum) == 0) { syscall(SYS_EXIT, 58); }
         var ds = nous_lp_deps(vec_get(pkgs, i));
         var j = 0;
         while (j < vec_len(ds)) {
-            if (nous_lock_get(lock, vec_get(ds, j)) == 0) { syscall(60, 56); }
+            if (nous_lock_get(lock, vec_get(ds, j)) == 0) { syscall(SYS_EXIT, 56); }
             j = j + 1;
         }
         i = i + 1;
@@ -77,7 +77,7 @@ fn _lk_check(lock): i64 {
     var rs = nous_lock_roots(lock);
     i = 0;
     while (i < vec_len(rs)) {
-        if (nous_lock_get(lock, vec_get(rs, i)) == 0) { syscall(60, 56); }
+        if (nous_lock_get(lock, vec_get(rs, i)) == 0) { syscall(SYS_EXIT, 56); }
         i = i + 1;
     }
     fz_mix(vec_len(pkgs));
@@ -150,8 +150,8 @@ fn _lk_case(k): i64 {
     if (fz_one_in(3) == 1) {
         var rl = _lk_random();
         var pt, back = nous_lock_parse(nous_lock_to_str(rl));
-        if (is_err_result(pt) == 1) { syscall(60, 57); }
-        if (vec_len(nous_lock_diff(rl, back)) + vec_len(nous_lock_diff(back, rl)) != 0) { syscall(60, 57); }
+        if (is_err_result(pt) == 1) { syscall(SYS_EXIT, 57); }
+        if (vec_len(nous_lock_diff(rl, back)) + vec_len(nous_lock_diff(back, rl)) != 0) { syscall(SYS_EXIT, 57); }
         _lk_check(back);
         return 0;
     }
@@ -188,4 +188,4 @@ fn main(): i64 {
 }
 
 var _ec = main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);

@@ -45,10 +45,65 @@ fn bool_json(v): i64 {
 
 # ---- writing ----------------------------------------------------------
 
+# The length (1 to 4) of the UTF-8 sequence that starts at byte `i` of the `n` bytes
+# at `d`, or 0 when none does (RFC 3629, section 4).
+fn _nj_utf8_len(d, n, i): i64 {
+    var c = load8(d + i);
+    if (c < 128) { return 1; }
+    if (c < 194 || c > 244) { return 0; }
+    var len = 2;
+    if (c >= 224) { len = 3; }
+    if (c >= 240) { len = 4; }
+    if (i + len > n) { return 0; }
+    var lo = 128;
+    var hi = 191;
+    if (c == 224) { lo = 160; }         # below: an overlong form
+    if (c == 237) { hi = 159; }         # above: a surrogate
+    if (c == 240) { lo = 144; }         # below: an overlong form
+    if (c == 244) { hi = 143; }         # above: past U+10FFFF
+    if (load8(d + i + 1) < lo || load8(d + i + 1) > hi) { return 0; }
+    var k = 2;
+    while (k < len) {
+        if ((load8(d + i + k) & 192) != 128) { return 0; }
+        k = k + 1;
+    }
+    return len;
+}
+
+# Str `s` itself when it is UTF-8, else a copy with U+FFFD for each byte that is not.
+fn _nj_utf8(s): i64 {
+    var d = str_data(s);
+    var n = str_len(s);
+    var i = 0;
+    var len = 1;
+    while (i < n && len > 0) {
+        while (i < n && load8(d + i) < 128) { i = i + 1; }
+        if (i < n) { len = _nj_utf8_len(d, n, i); i = i + len; }
+    }
+    if (len > 0) { return s; }
+    var sb = str_builder_new();
+    i = 0;
+    while (i < n) {
+        len = _nj_utf8_len(d, n, i);
+        if (len == 0) {
+            str_builder_add_cstr(sb, "\xEF\xBF\xBD");
+            i = i + 1;
+        } else {
+            str_builder_add(sb, str_new(d + i, len));
+            i = i + len;
+        }
+    }
+    return str_builder_build(sb);
+}
+
+# JSON text is UTF-8, and bayan's reader refuses a document that is not (1.11.2). So a
+# byte that is not UTF-8, as in an apt description in Latin-1, is written as U+FFFD
+# (1.7.6). It used to go out raw, which only a lenient reader accepts.
+#
 # A JSON string for Str `s`, escaped; `null` for 0.
 fn _nj_put_str(sb, s): i64 {
     if (s == 0) { return str_builder_add_cstr(sb, "null"); }
-    return str_builder_add_json_str(sb, s);
+    return str_builder_add_json_str(sb, _nj_utf8(s));
 }
 
 # `"key":` then the escaped string value.
@@ -348,6 +403,24 @@ fn agent_info_from_json(data): i64 {
 
 # --- Manifest ---
 
+# The name to write for key `k` of `deps`: `k` itself when it is UTF-8. Else U+FFFD stands
+# for each byte that is not, and one more is added at the end for as long as another key
+# has that name. Two names can differ in such a byte only, and a reader refuses an object that
+# names a key twice. `taken` holds the changed names written so far (cstr -> 1).
+fn _nj_dep_name(deps, taken, k): i64 {
+    var s = str_from(k);
+    var u = _nj_utf8(s);
+    if (u == s) { return s; }
+    while (map_has(deps, _nous_cstr(u)) == 1 || map_has(taken, _nous_cstr(u)) == 1) {
+        var sb = str_builder_new();
+        str_builder_add(sb, u);
+        str_builder_add_cstr(sb, "\xEF\xBF\xBD");
+        u = str_builder_build(sb);
+    }
+    map_set(taken, _nous_cstr(u), 1);
+    return u;
+}
+
 # JSON object (Str) for a Manifest; inverse of nous_manifest_from_json.
 fn manifest_to_json(m): i64 {
     var sb = str_builder_new();
@@ -355,11 +428,12 @@ fn manifest_to_json(m): i64 {
     str_builder_add(sb, agent_info_to_json(mf_agent(m)));
     str_builder_add_cstr(sb, ",\"dependencies\":{");
     var keys = _nous_sorted_keys(mf_deps(m));
+    var taken = map_new();
     var i = 0;
     while (i < vec_len(keys)) {
         if (i > 0) { str_builder_add_cstr(sb, ","); }
         var k = vec_get(keys, i);
-        str_builder_add_json_cstr(sb, k);
+        _nj_put_str(sb, _nj_dep_name(mf_deps(m), taken, k));
         str_builder_add_cstr(sb, ":");
         _nj_put_str(sb, map_get(mf_deps(m), k));
         i = i + 1;

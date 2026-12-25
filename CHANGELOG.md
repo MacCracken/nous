@@ -5,6 +5,136 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.6] - 2026-12-25
+
+**cyrius 6.7.18 → 6.7.24 and bayan 1.11.1 → 1.11.7. Looking a package up in an apt cache that cannot
+be opened is an error now, not "not found", and a capture no longer writes over memory its caller has
+taken back.** No signature changed. nous's code now needs cyrius 6.7.20 or later.
+
+### ⚠ Behaviour changes
+
+- **`sysdb_info` and `sysdb_info_many` return `Err` when apt's cache cannot be opened.** They
+  answered "not found". `resolver_resolve` and `resolver_resolve_all*` pass the error on, so with
+  such an apt a system-first resolution now stops where it went on to the marketplace.
+- **A JSON document that RFC 8259 forbids is refused** (bayan 1.11.2): one with a raw control
+  character or with text that is not UTF-8 in a string, or with a number past the largest double
+  (`1e400`). A marketplace `manifest.json` like that was read until now, and is now one of
+  `nous_registry_problems` instead of a listed package. The other way round, an integer outside i64
+  no longer refuses the document. As a size, 2^63 to 2^64 − 1 reads as 0, and anything further out as
+  the nearest i64.
+- **`which_path` is 0 for a name that holds a `/`.** It joined such a name to each `PATH` entry, so
+  `../bin/ls` was found.
+
+### Fixed — ⛔ a capture could write over the caller's memory
+
+The buffer that every apt and dpkg query reads into was a heap block, allocated by the first capture
+and kept. Since cyrius 6.7.19 a caller can put its allocations in a scope (`alloc_push`) and take them
+all back. When the first capture ran inside such a scope, its buffer went back too, and the next
+capture wrote the tool's output over whatever the caller had put there since. A capture after
+`alloc_reset` did the same. The buffer is now a memory mapping of its own, on agnos too, where it takes
+2 MB, the least that a mapping there can be. When it has to grow, the smaller one is given back.
+
+### Fixed — an apt cache that cannot be opened read as "not found"
+
+1.7.5 left this one open: `apt-cache show` exits 100 both for an unknown name and for a cache it cannot
+open. When it prints nothing, nous now also runs `apt-cache pkgnames .`, which prints nothing and
+exits 0 when the cache opens. Measured on Debian 9, 12 and 13 and Ubuntu 14.04, 24.04 and 26.04, all
+the same:
+
+| | `apt-cache show NAME` | `apt-cache pkgnames .` |
+|---|---|---|
+| healthy, name unknown | 100 | 0 |
+| a dpkg status file that does not parse | 100 | 100 |
+| a `sources.list` that does not parse | 100 | 100 |
+
+With a broken dpkg status file on Ubuntu 26.04 and Debian 12, 1.7.5 answered "not found" for `bash`,
+which is installed there. This version returns the error.
+
+⚠ A name apt does not know now costs a second `apt-cache` run. On Ubuntu 26.04 with the full package
+lists (82,107 names) each run took 15 to 22 ms. Where apt has no cache file and the caller may not
+write one, each took 1.6 to 2.5 s.
+
+### Fixed — smaller ones
+
+- **An apt package's description is its text** ([issue 0003](docs/development/issues/archived/0003-sysdb-description-is-its-md5.md)).
+  Since 1.5.3, `sysdb_info` and `sysdb_info_many` took the `Description-md5` line that apt prints
+  after the text for a description in one more language. So the description was the text's MD5 sum, or
+  empty where that line has no value.
+- **`mkdir_str` works on agnos.** It passed Linux's `(path, mode)`, and agnos's call takes the path's
+  length second, so there it made no directory and answered -1. It now goes through the stdlib's
+  `xmkdir`. It also had no `return`, so its documented result was whatever the call had left behind.
+- **`*_to_json` writes valid JSON for text that is not UTF-8**, such as an apt description in Latin-1.
+  Each byte that is not UTF-8 goes out as U+FFFD. It used to go out raw, which strict readers
+  refuse, and with bayan 1.11.7 nous's own `*_from_json` would have too. Two dependency names of a
+  manifest that differ in such a byte only stay two: the second gets one more U+FFFD at its end.
+- **A manifest that does not parse says why**: `not a JSON object: invalid UTF-8 in string at byte 21`.
+  It said only `not a JSON object`.
+- **CI's benchmark step ran no benchmark.** It ran `scripts/bench-history.sh`, a bash script, with
+  `sh`. On the runner that is dash, which does not know `${BASH_SOURCE[0]}`. The script then looked for
+  the benchmarks one directory too high, found none and ended with an error, and the step ignores
+  errors. `docs/guides/getting-started.md` gave the same command.
+- **The benchmarks do not ask apt any more.** Where there is one, as on the runner, six of them
+  started `apt-cache` or `dpkg-query` in each of their 1,000 or 10,000 iterations, and `cyrius bench`
+  ends a program after 300 seconds. 1.7.5's, started with bash in an Ubuntu 26.04 container that has
+  apt's package lists, had not printed a number by then. They measure the marketplace alone now, as
+  they always did where there is no apt, and in the same container CI's step took 13 seconds and wrote
+  26 rows. The other two benchmarks read a zugot tree and are left out where there is none. When the
+  benchmarks fail, the script prints what they said, and CI shows a warning.
+- **CI and the release passed a suite with 10, 20 or 30 failures.** The gate looked for `0 failed` in
+  the summary line, which `10 failed` contains. It looks for ` 0 failed` now, as the step for
+  `tests/agnos.tcyr` always did.
+
+### Changed
+
+- `which_path` calls the stdlib's `path_which` (cyrius 6.7.20) instead of walking `PATH` itself. The
+  rules are the same: absolute entries only, and a regular file the caller may execute.
+- The fuzz harnesses exit through `SYS_EXIT` instead of a literal 60.
+- The LICENSE notice now says version 3 only, as the manifest always did.
+- **The reason for taking bayan's profiles instead of the stdlib fold is gone.** bayan no longer brings
+  the Unicode tables, and the release binary is 29,768 B with either. Nothing changed here; ADR 0004
+  has the measurement.
+
+### Performance
+
+- **Release binary: 47,064 → 29,768 B.**
+- **Every one of the 28 benchmarks executes fewer instructions**, between 26% and 87% fewer than 1.7.5
+  built by cyrius 6.7.18. Counted in user mode per iteration, because the machine was too busy for
+  timings to mean anything:
+
+| Benchmark | 1.7.5, cyrius 6.7.18 | 1.7.6, cyrius 6.7.24 | |
+|---|---|---|---|
+| `capture_200k` | 6,587,993 | 831,633 | −87% |
+| `graph_resolve` | 129,465 | 34,329 | −73% |
+| `lock_checksum_rw_100` | 9,346,498 | 3,807,951 | −59% |
+| `serde_roundtrip` | 116,831 | 54,666 | −53% |
+| `recipe_db_load` | 125,919,046 | 61,301,935 | −51% |
+| `resolve_mkt_hit` | 35,592 | 18,229 | −49% |
+| `levenshtein` | 40,869 | 30,133 | −26% |
+
+  `capture_200k` gains from the stdlib's `memcpy`, which moves 8 bytes at a time since 6.7.19.
+
+### Tests
+
+- 935 assertions in `tests/nous.tcyr` (858 before) and 43 in `tests/agnos.tcyr` (31 before). The apt
+  part ran against the real apt of Ubuntu 26.04 and Debian 12.
+- The tests and the benchmarks look for the zugot tree beside this checkout, at `../zugot`, no longer at
+  an absolute path. Without it 14 of the assertions and 2 of the benchmarks are left out.
+- The JSON fuzz target also builds packages, and manifests with dependencies, from random bytes. What
+  nous writes for one must always be read back, with every dependency.
+- The agnos build of `tests/agnos.tcyr` passes under mirshi, which runs agnos programs on Linux, and
+  fails there with 1.7.5's `mkdir_str` or its capture code put back. It was not run on the agnos
+  kernel this time.
+- On aarch64 Linux, which 1.7.5 had not tested, that suite's stat, `mkdir_str`, registry and recipe checks
+  pass under qemu. The checks that start a child program could not run there.
+- ark 1.5.4's suite (753) passes on this bundle at cyrius 6.7.24, in a copy with the pin moved and the
+  `unicode` leaf added to its stdlib list.
+
+### Docs
+
+- The closed issues, 0001, 0002 and 0003, moved to `docs/development/issues/archived/`.
+- `docs/development/roadmap.md` no longer waits for ark's `system_backend`, which shipped in ark
+  1.1.0. Its zugot counts are current.
+
 ## [1.7.5] - 2026-12-10
 
 **nous works on agnos: it finds marketplace packages, recipes and tools there. A partial registry
@@ -1755,11 +1885,11 @@ Cyrius 6.0.3 + **retraction of the phantom issue-0001 "codegen bug."**
   gives **271/0 on cycc 6.0.1 _and_ 6.0.3**. The de-nesting in `src/graph.cyr`,
   `src/resolver.cyr`, `src/recipe.cyr`, and `src/sysdb.cyr` is restored to its
   original nested form and every "Cyrius 6.0.1 miscompile" comment removed.
-  [Issue 0001](docs/development/issues/0001-cyrius-6.0.1-vec-get-recompute.md) is
+  [Issue 0001](docs/development/issues/archived/0001-cyrius-6.0.1-vec-get-recompute.md) is
   **closed as not-a-defect**; ADR
   [0003](docs/adr/0003-cyrius-6.0.1-vec-get-workaround.md) is **superseded**.
 - The real CI failure the 0001 narrative had obscured was entirely
-  [issue 0002](docs/development/issues/0002-sysdb-exec-bare-name-path.md) — the
+  [issue 0002](docs/development/issues/archived/0002-sysdb-exec-bare-name-path.md) — the
   sysdb bare-`argv[0]` PATH bug, a genuine nous-side defect, fixed in 1.2.0 via
   `which_path`/`tool_path`. That fix **stands**.
 
@@ -1846,7 +1976,7 @@ Hygiene + codegen-workaround sweep — first 1.2.x arc follow-on after 1.2.0.
 ### Changed
 
 - **Completed the Cyrius 6.0.1 `vec_get`-nesting de-nest sweep**
-  ([issue 0001](docs/development/issues/0001-cyrius-6.0.1-vec-get-recompute.md)).
+  ([issue 0001](docs/development/issues/archived/0001-cyrius-6.0.1-vec-get-recompute.md)).
   Bound the remaining nested / re-evaluated typed accessors to locals in
   `src/source.cyr` (`collect_known_names`), `src/recipe.cyr` (`read_build_order`,
   `finalize_graph`), `src/json.cyr` (the str-vec / search / manifest-deps
@@ -1932,7 +2062,7 @@ library conventions already adopted by its sibling AGNOS libraries
   (only `lib/vec.cyr`'s added `: i64` annotations trigger it; bodies identical),
   and the remaining same-pattern sites scheduled for the 1.2.1 hardening sweep
   are documented in
-  `docs/development/issues/0001-cyrius-6.0.1-vec-get-recompute.md`. The Cyrius
+  `docs/development/issues/archived/0001-cyrius-6.0.1-vec-get-recompute.md`. The Cyrius
   compiler itself is **not** modified — the bug is reported upstream and treated
   as an external dependency.
 
@@ -1946,7 +2076,7 @@ library conventions already adopted by its sibling AGNOS libraries
   results" + "coreutils installed". Fixed with `which_path`/`tool_path` in
   `src/command.cyr` (resolve via `getenv("PATH")` in the parent) — the array
   exec (no shell, no injection) is preserved, only `argv[0]` becomes absolute.
-  See `docs/development/issues/0002-sysdb-exec-bare-name-path.md`.
+  See `docs/development/issues/archived/0002-sysdb-exec-bare-name-path.md`.
 
 ### CI / Release
 

@@ -75,8 +75,12 @@ fn setup_resolver(n) {
         file_write_all(_nous_cstr(mp), _nous_cstr(json), str_len(json));
         i = i + 1;
     }
-    var rr_t, rr = resolver_new(d, c);
-    br = rr;
+    # The marketplace only, whatever machine this is. resolver_new takes apt too where there
+    # is one, as on CI's runner. Six of these benchmarks then start apt-cache or dpkg-query in
+    # each iteration, up to 10,000 times, and `cyrius bench` ends a run after 300 seconds,
+    # before it has printed a number.
+    var reg_t, reg = registry_new(d);
+    br = resolver_make(strategy_default(), c, reg, sysdb_make(0));
 }
 
 fn b_hit() { resolver_resolve(br, str_from("bench-pkg-50")); return 0; }
@@ -116,8 +120,8 @@ fn b_graph_resolve() {
 
 # Recipe parse benchmark
 fn b_recipe_parse() {
-    if (file_exists("/home/macro/Repos/zugot/base/curl.cyml") == 1) {
-        nous_recipe_parse_file(str_from("/home/macro/Repos/zugot/base/curl.cyml"));
+    if (file_exists("../zugot/base/curl.cyml") == 1) {
+        nous_recipe_parse_file(str_from("../zugot/base/curl.cyml"));
     }
     return 0;
 }
@@ -178,8 +182,8 @@ fn b_topo_sort() {
 
 # Recipe DB load benchmark
 fn b_recipe_db() {
-    if (our_is_dir("/home/macro/Repos/zugot") == 1) {
-        recipe_db_load(str_from("/home/macro/Repos/zugot"));
+    if (our_is_dir("../zugot") == 1) {
+        recipe_db_load(str_from("../zugot"));
     }
     return 0;
 }
@@ -344,10 +348,13 @@ fn main() {
     bench_run(b11, &b_graph_resolve, 10000);
     vec_push(benches, b11);
 
-    # Recipe parse
-    var b13 = bench_new("recipe_parse");
-    bench_run(b13, &b_recipe_parse, 10000);
-    vec_push(benches, b13);
+    # Recipe parse. No zugot tree (CI's runner), no row: it would time a failed stat.
+    var zugot = our_is_dir("../zugot");
+    if (zugot == 1) {
+        var b13 = bench_new("recipe_parse");
+        bench_run(b13, &b_recipe_parse, 10000);
+        vec_push(benches, b13);
+    }
 
     # Levenshtein
     var b14 = bench_new("levenshtein");
@@ -371,9 +378,11 @@ fn main() {
     vec_push(benches, b17);
 
     # Recipe DB load (full zugot scan)
-    var b18 = bench_new("recipe_db_load");
-    bench_run(b18, &b_recipe_db, 10);
-    vec_push(benches, b18);
+    if (zugot == 1) {
+        var b18 = bench_new("recipe_db_load");
+        bench_run(b18, &b_recipe_db, 10);
+        vec_push(benches, b18);
+    }
 
     # Serde roundtrip
     var b12 = bench_new("serde_roundtrip");

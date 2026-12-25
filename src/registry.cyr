@@ -206,7 +206,18 @@ fn _nous_entry_problem(pdir, mpath, problems): i64 {
     if (_nous_read_file(mpath, NOUS_FILE_MAX) == 0) {
         return _nous_scan_problem(problems, NOUS_ERR_REGISTRY_IO, mpath, str_from("cannot be read whole"));
     }
-    return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_from("not a JSON object"));
+    # Nothing has been parsed since the manifest was, so bayan's last error is about it.
+    # It is "" for a document that parsed and is not an object.
+    var why = bayan_json_last_error();
+    var jb = str_builder_new();
+    str_builder_add_cstr(jb, "not a JSON object");
+    if (load8(why) != 0) {
+        str_builder_add_cstr(jb, ": ");
+        str_builder_add_cstr(jb, why);
+        str_builder_add_cstr(jb, " at byte ");
+        str_builder_add_int(jb, bayan_json_last_error_pos());
+    }
+    return _nous_scan_problem(problems, NOUS_ERR_INVALID_MANIFEST, mpath, str_builder_build(jb));
 }
 
 # What it could not read is left out; nous_scan_installed_checked says what that was.

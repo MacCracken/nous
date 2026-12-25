@@ -1,7 +1,10 @@
 # Fuzz: every *_from_json and the manifest parser (untrusted marketplace
 # manifest.json; nous's own JSON coming back). Mutated JSON must not crash. A
 # property on top: a ResolvedPkg built from random printable / control-char
-# strings must survive to_json -> from_json exactly (escaping, 1.5.3).
+# strings must survive to_json -> from_json exactly (escaping, 1.5.3). One built
+# from random bytes, UTF-8 or not, must always be read back, and what comes back
+# must then survive exactly (1.7.6). A Manifest with such dependency names must come
+# back with as many dependencies as it had.
 include "src/types.cyr"
 include "src/util.cyr"
 include "src/error.cyr"
@@ -52,6 +55,21 @@ fn _js_rand_str(): i64 {
     return str_builder_build(sb);
 }
 
+# Random bytes, most of them from 0x80 up: seldom UTF-8, sometimes a sequence of it.
+fn _js_rand_bytes(): i64 {
+    var sb = str_builder_new();
+    var n = fz_below(12);
+    var i = 0;
+    while (i < n) {
+        var c = 128 + fz_below(128);
+        if (fz_one_in(4) == 1) { c = fz_below(128); }
+        if (fz_one_in(4) == 1) { str_builder_add_cstr(sb, "\xE2\x82\xAC"); }
+        str_builder_putc(sb, c);
+        i = i + 1;
+    }
+    return str_builder_build(sb);
+}
+
 fn _js_case(k): i64 {
     if (k % 3 == 0) {
         # Roundtrip property.
@@ -61,12 +79,38 @@ fn _js_case(k): i64 {
           fz_below(100000), deps, fz_below(2));
         if (str_len(rp_name(p)) == 0) { return 0; }
         var b = resolved_from_json(resolved_to_json(p));
-        if (b == 0) { syscall(60, 21); }
-        if (str_eq(rp_name(b), rp_name(p)) == 0) { syscall(60, 22); }
-        if (str_eq(rp_desc(b), rp_desc(p)) == 0) { syscall(60, 23); }
-        if (str_eq(vec_get(rp_deps(b), 0), vec_get(deps, 0)) == 0) { syscall(60, 24); }
-        if (rp_size(b) != rp_size(p) || rp_trust(b) != rp_trust(p)) { syscall(60, 25); }
+        if (b == 0) { syscall(SYS_EXIT, 21); }
+        if (str_eq(rp_name(b), rp_name(p)) == 0) { syscall(SYS_EXIT, 22); }
+        if (str_eq(rp_desc(b), rp_desc(p)) == 0) { syscall(SYS_EXIT, 23); }
+        if (str_eq(vec_get(rp_deps(b), 0), vec_get(deps, 0)) == 0) { syscall(SYS_EXIT, 24); }
+        if (rp_size(b) != rp_size(p) || rp_trust(b) != rp_trust(p)) { syscall(SYS_EXIT, 25); }
         fz_mix(rp_size(b));
+        var q = resolved_pkg_new(str_from("q"), _js_rand_bytes(), SOURCE_SYSTEM, _js_rand_bytes(), 0, vec_new(), 0);
+        var q1 = resolved_from_json(resolved_to_json(q));
+        if (q1 == 0) { syscall(SYS_EXIT, 26); }
+        var q2 = resolved_from_json(resolved_to_json(q1));
+        if (q2 == 0) { syscall(SYS_EXIT, 27); }
+        if (str_eq(rp_desc(q1), rp_desc(q2)) == 0) { syscall(SYS_EXIT, 27); }
+        fz_mix(str_len(rp_desc(q1)));
+        # Names of one to three bytes, so that many differ in such a byte only.
+        var names = map_new();
+        var i = 0;
+        while (i < 6) {
+            var nb = str_builder_new();
+            var len = 1 + fz_below(3);
+            while (len > 0) {
+                if (fz_one_in(3) == 1) { str_builder_add_cstr(nb, "\xEF\xBF\xBD"); }
+                else { str_builder_putc(nb, 97 + fz_below(159)); }
+                len = len - 1;
+            }
+            map_set(names, _nous_cstr(str_builder_build(nb)), str_from("*"));
+            i = i + 1;
+        }
+        var agent = nous_agent_info_new(str_from("a"), str_from("1"), str_from(""));
+        var mb = nous_manifest_from_json(manifest_to_json(manifest_new(agent, names, str_from("native"))));
+        if (mb == 0) { syscall(SYS_EXIT, 28); }
+        if (map_count(mf_deps(mb)) != map_count(names)) { syscall(SYS_EXIT, 29); }
+        fz_mix(map_count(names));
         return 0;
     }
     var seed = vec_get(_js_seeds, k % vec_len(_js_seeds));
@@ -115,4 +159,4 @@ fn main(): i64 {
 }
 
 var _ec = main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);

@@ -611,6 +611,25 @@ fn test_sysdb_parsers() {
     assert(str_eq(vec_get(deps, 0), str_from("predep")), "Pre-Depends counts");
     assert(str_eq(vec_get(deps, 2), str_from("python3")), ":any stripped");
     assert(str_eq(vec_get(deps, 3), str_from("alt-a")), "first alternative");
+    # 1.7.6 (issue 0003): the `Description-md5` line that follows the text is not a description, with a value or
+    # without one, and also where it is all there is.
+    var plain = j4("Package: p\nVersion: 1\nDescription: plain text\n more of it\n",
+      "Description-md5: 3522aa7b4374048d6450e348a5bb45d9\n", "", "");
+    var pi = _sysdb_parse_info(str_from("p"), plain);
+    assert(str_eq(rp_desc(pi), str_from("plain text")), "Description, then its md5");
+    var lang = j4("Package: q\nVersion: 1\nDescription-en: english text\n more of it\n",
+      "Description-md5: 3522aa7b4374048d6450e348a5bb45d9\n", "", "");
+    pi = _sysdb_parse_info(str_from("q"), lang);
+    assert(str_eq(rp_desc(pi), str_from("english text")), "Description-en, then its md5");
+    var bare = str_from("Package: p\nVersion: 1\nDescription-en: english text\nDescription-md5: \n");
+    pi = _sysdb_parse_info(str_from("p"), bare);
+    assert(str_eq(rp_desc(pi), str_from("english text")), "an md5 without a value");
+    var md5_only = str_from("Package: p\nVersion: 1\nDescription-md5: 3522aa7b4374048d6450e348a5bb45d9\n");
+    pi = _sysdb_parse_info(str_from("p"), md5_only);
+    assert_eq(str_len(rp_desc(pi)), 0, "an md5 alone is no description");
+    var both = _sysdb_parse_info_many(j4(_nous_cstr(plain), "\n", _nous_cstr(lang), ""));
+    assert(str_eq(rp_desc(map_get(both, "p")), str_from("plain text")), "sysdb_info_many: the text of the first");
+    assert(str_eq(rp_desc(map_get(both, "q")), str_from("english text")), "sysdb_info_many: and of the second");
     # 1.5.3 (fuzz case 2096): a leading qualifier never leaks into a name.
     var odd = vec_new();
     _sysdb_dep_names(str_from(":athon3pyny, (>= 1), ok-dep"), odd);
@@ -1789,6 +1808,83 @@ fn test_errors() {
     rm_rf(d); rm_rf(c);
 }
 
+# The description nous reads back after writing the cstr `d` as JSON, or 0.
+fn desc_back(d): i64 {
+    var p = resolved_pkg_new(str_from("p"), str_from("1"), SOURCE_SYSTEM, str_from(d), 0, vec_new(), 0);
+    var b = resolved_from_json(resolved_to_json(p));
+    if (b == 0) { return str_from("(refused)"); }
+    return rp_desc(b);
+}
+
+# The constraint of dependency `name` (a cstr) after Manifest `m` is written and read back.
+fn dep_back(m, name): i64 {
+    var b = nous_manifest_from_json(manifest_to_json(m));
+    if (b == 0) { return str_from("(refused)"); }
+    if (map_has(mf_deps(b), name) == 0) { return str_from("(not there)"); }
+    return map_get(mf_deps(b), name);
+}
+
+# How many dependencies Manifest `m` has then, or -1 when it is refused.
+fn dep_count_back(m): i64 {
+    var b = nous_manifest_from_json(manifest_to_json(m));
+    if (b == 0) { return 0 - 1; }
+    return map_count(mf_deps(b));
+}
+
+# 1.7.6: bayan refuses a document that is not UTF-8, and an apt description may not
+# be. Each byte that is not UTF-8 is written as U+FFFD (EF BF BD). The valid cases are
+# the first and last code point of each length and range in RFC 3629, section 4.
+fn test_json_utf8() {
+    test_group("json_utf8");
+    var ok = vec_new();
+    vec_push(ok, "plain");
+    vec_push(ok, "caf\xC3\xA9");
+    vec_push(ok, "\xC2\x80 \xDF\xBF \xE0\xA0\x80 \xEC\xBF\xBF \xED\x80\x80 \xED\x9F\xBF \xEE\x80\x80 \xEF\xBF\xBF");
+    vec_push(ok, "\xF0\x90\x80\x80 \xF1\x80\x80\x80 \xF3\xBF\xBF\xBF \xF4\x8F\xBF\xBF");
+    var i = 0;
+    while (i < vec_len(ok)) {
+        assert_str_eq(desc_back(vec_get(ok, i)), str_from(vec_get(ok, i)), "UTF-8 is not touched");
+        i = i + 1;
+    }
+    var f = "\xEF\xBF\xBD";
+    assert_str_eq(desc_back("caf\xE9 au lait"), j4("caf", f, " au lait", ""), "a Latin-1 letter");
+    assert_str_eq(desc_back("\xC3\xA9t\xE9"), j4("\xC3\xA9t", f, "", ""), "at the end, after valid text");
+    assert_str_eq(desc_back("a\x80z"), j4("a", f, "z", ""), "a continuation byte alone");
+    assert_str_eq(desc_back("a\xC1\xBFz"), j4("a", f, f, "z"), "an overlong form of two");
+    assert_str_eq(desc_back("\xE0\x9F\xBF"), j4(f, f, f, ""), "of three");
+    assert_str_eq(desc_back("\xF0\x8F\xBF\xBF"), j4(f, f, f, f), "of four");
+    assert_str_eq(desc_back("\xED\xA0\x80"), j4(f, f, f, ""), "a surrogate");
+    assert_str_eq(desc_back("\xF4\x90\x80\x80"), j4(f, f, f, f), "past U+10FFFF");
+    assert_str_eq(desc_back("\xF5\x80\x80\x80"), j4(f, f, f, f), "a lead byte that is never used");
+    assert_str_eq(desc_back("\xE2\x82z"), j4(f, f, "z", ""), "a sequence cut short");
+    assert_str_eq(desc_back("\xE2\x82"), j4(f, f, "", ""), "by the end of the text");
+    # A Str ends where its length says, whatever byte is next in memory.
+    var cut = str_new("\xE2\x82\xAC", 2);
+    var view = resolved_pkg_new(str_from("p"), str_from("1"), SOURCE_SYSTEM, cut, 0, vec_new(), 0);
+    assert_str_eq(rp_desc(resolved_from_json(resolved_to_json(view))), j4(f, f, "", ""), "of a view");
+    assert_str_eq(desc_back("\xC3z"), j4(f, "z", "", ""), "a second byte that does not follow");
+    assert_str_eq(desc_back("\xC3\xC3"), j4(f, f, "", ""), "in either direction");
+    # A dependency's name goes out the same way.
+    var deps = map_new();
+    map_set(deps, "li\xE9", str_from("*"));
+    var m = manifest_new(nous_agent_info_new(str_from("a"), str_from("1"), str_from("")), deps, str_from("native"));
+    var mb = nous_manifest_from_json(manifest_to_json(m));
+    assert(mb != 0, "a manifest with such a dependency is read back");
+    if (mb != 0) { assert_eq(map_has(mf_deps(mb), j4c("li", f, "", "")), 1, "under the replaced name"); }
+    # Two names that differ in such a byte only stay two dependencies.
+    map_set(deps, "li\xE8", str_from("^1"));
+    map_set(deps, "li\xE9", str_from("^2"));
+    assert_eq(dep_count_back(m), 2, "both are read back");
+    assert_str_eq(dep_back(m, j4c("li", f, "", "")), str_from("^1"), "the first as before");
+    assert_str_eq(dep_back(m, j4c("li", f, f, "")), str_from("^2"), "the second with one more");
+    # And a name that is UTF-8 stays as it is, even when it is what another would become.
+    map_set(deps, j4c("li", f, "", ""), str_from("^3"));
+    assert_eq(dep_count_back(m), 3, "all three");
+    assert_str_eq(dep_back(m, j4c("li", f, "", "")), str_from("^3"), "the valid name keeps its constraint");
+    assert_str_eq(dep_back(m, j4c("li", f, f, "")), str_from("^1"), "the first");
+    assert_str_eq(dep_back(m, j4c("li", f, f, f)), str_from("^2"), "the second");
+}
+
 fn test_json() {
     test_group("json");
     var pkg = resolved_pkg_new(str_from("test-pkg"), str_from("1.2.3"),
@@ -2306,7 +2402,7 @@ fn test_parse_toml_array() {
 fn test_recipe_parse_real() {
     test_group("recipe_parse_real");
     # Test against real zugot recipe if available
-    var curl_path = str_from("/home/macro/Repos/zugot/base/curl.cyml");
+    var curl_path = str_from("../zugot/base/curl.cyml");
     if (file_exists(_nous_cstr(curl_path)) == 1) {
         var recipe = nous_recipe_parse_file(curl_path);
         assert(recipe != 0, "curl parsed");
@@ -2330,7 +2426,7 @@ fn test_recipe_parse_real() {
 
 fn test_recipe_parse_marketplace() {
     test_group("recipe_parse_marketplace");
-    var ark_path = str_from("/home/macro/Repos/zugot/marketplace/ark.cyml");
+    var ark_path = str_from("../zugot/marketplace/ark.cyml");
     if (file_exists(_nous_cstr(ark_path)) == 1) {
         var recipe = nous_recipe_parse_file(ark_path);
         assert(recipe != 0, "ark parsed");
@@ -2341,7 +2437,7 @@ fn test_recipe_parse_marketplace() {
 
 fn test_recipe_db_load() {
     test_group("recipe_db_load");
-    var zugot = str_from("/home/macro/Repos/zugot");
+    var zugot = str_from("../zugot");
     if (our_is_dir(_nous_cstr(zugot)) == 1) {
         var db = recipe_db_load(zugot);
         assert(recipe_db_count(db) > 0, "has recipes");
@@ -2575,6 +2671,109 @@ fn test_capture_complete() {
     assert_eq(e, 0, "no output is Ok(0)");
 }
 
+# `size` bytes from `al`, all 0x5A: what a caller keeps in its own arena.
+fn own_bytes(al, size): i64 {
+    var p = alloc_via(al, size);
+    memset(p, 0x5A, size);
+    return p;
+}
+
+# How many of those bytes something else has written over since.
+fn bytes_lost(p, size): i64 {
+    var lost = 0;
+    var i = 0;
+    while (i < size) {
+        if (load8(p + i) != 0x5A) { lost = lost + 1; }
+        i = i + 1;
+    }
+    return lost;
+}
+
+# Up to 1.7.5 the first capture kept a heap block for its buffer. Made inside a
+# caller's allocation scope, the block went back with the scope while nous still
+# wrote to it. The small output uses the first buffer, the large one the grown one.
+fn test_capture_in_scope() {
+    test_group("capture_in_scope");
+    var al = arena_allocator_growable(4194304);
+    var small = str_from("echo from-the-tool");
+    var large = str_from("/usr/bin/head -c 200000 /dev/zero");
+    # As in a program that has captured nothing yet.
+    _nous_cap_size = 0;
+    alloc_push(al);
+    nous_cmd_capture(small);
+    alloc_pop();
+    reset_via(al);
+    var mine = own_bytes(al, 1048576);
+    var a_t, a = nous_cmd_capture(small);
+    assert_eq(is_ok(a_t), 1, "a capture after the scope is Ok");
+    assert(str_eq(a, str_from("from-the-tool\n")), "with its output");
+    assert_eq(bytes_lost(mine, 1048576), 0, "a small capture leaves the caller's memory alone");
+    reset_via(al);
+    alloc_push(al);
+    var b_t, b = nous_cmd_capture(large);
+    assert_eq(is_ok(b_t), 1, "a large capture inside a scope is Ok");
+    alloc_pop();
+    reset_via(al);
+    mine = own_bytes(al, 1048576);
+    var c_t, c = nous_cmd_capture(large);
+    assert_eq(is_ok(c_t), 1, "and again after it");
+    assert_eq(str_len(c), 200000, "all of it");
+    assert_eq(bytes_lost(mine, 1048576), 0, "a large capture leaves the caller's memory alone");
+    # The larger buffer is kept, so the next capture starts from its size.
+    assert(_nous_cap_init() > 200000, "the next capture starts large enough");
+    var kept = _nous_cap_size;
+    nous_cmd_capture(small);
+    assert_eq(_nous_cap_size, kept, "and a small one does not shrink it");
+    var at = _nous_cap_buf;
+    # Its last byte lies past the output. A buffer mapped anew can land on the same
+    # address, but it holds zeros.
+    store8(at + kept - 1, 77);
+    nous_cmd_capture(large);
+    assert_eq(_nous_cap_buf, at, "a large one uses it again");
+    assert_eq(load8(_nous_cap_buf + kept - 1), 77, "and does not map a new one in its place");
+}
+
+# This process's address space in bytes (the first number of /proc/self/statm is pages).
+fn address_space(): i64 {
+    var b[256];
+    var n = file_read_all("/proc/self/statm", &b, 255);
+    if (n <= 0) { return 0; }
+    store8(&b + n, 0);
+    var pages = 0;
+    var i = 0;
+    while (load8(&b + i) >= 48 && load8(&b + i) <= 57) {
+        pages = pages * 10 + load8(&b + i) - 48;
+        i = i + 1;
+    }
+    return pages * 4096;
+}
+
+# A buffer that grows gives the smaller one back.
+fn test_capture_grows() {
+    test_group("capture_grows");
+    var mib = 1048576;
+    # As in a program that has captured nothing yet.
+    _nous_cap_size = 0;
+    _nous_cap_reserve(8 * mib);
+    var before = address_space();
+    assert(before > 8 * mib, "the address space can be read");
+    _nous_cap_reserve(16 * mib);
+    _nous_cap_reserve(32 * mib);
+    _nous_cap_reserve(64 * mib);
+    # 56 MiB more when each is given back, 112 when none is.
+    var grown = address_space() - before;
+    assert(grown > 48 * mib && grown < 64 * mib, "only the last one is kept");
+    # More than any machine has: an Err, and the next capture is as good as ever.
+    var huge = 1 << 50;
+    var t, e = nous_capture_n(head_args(10), huge, huge);
+    assert_eq(is_err_result(t), 1, "no memory for the buffer is Err");
+    if (is_err_result(t) == 1) { assert(str_contains(ne_detail(e), str_from("out of memory")), "which says why"); }
+    assert_eq(_nous_cap_size, 0, "no buffer is left");
+    var a_t, a = nous_cmd_capture(str_from("echo still-here"));
+    assert_eq(is_ok(a_t), 1, "a capture after that is Ok");
+    if (is_ok(a_t) == 1 && a != 0) { assert_str_eq(a, str_from("still-here\n"), "with its output"); }
+}
+
 # A run cut short by the stdlib's idle deadline is an Err, not short output.
 fn test_capture_deadline() {
     test_group("capture_deadline");
@@ -2598,16 +2797,68 @@ fn test_capture_deadline() {
     assert_eq(proc_timeout_ms(), 0, "the caller's setting is restored");
 }
 
+# What this binary prints as `--which name`, run with PATH set to the cstr `path`.
+fn which_in(path, name): i64 {
+    var self = alloc(4096);
+    var n = sys_readlink("/proc/self/exe", self, 4095);
+    if (n <= 0) { return str_from("no /proc/self/exe"); }
+    store8(self + n, 0);
+    var a = vec_new();
+    vec_push(a, "/usr/bin/env");
+    if (path == 0) {
+        vec_push(a, "-u");
+        vec_push(a, "PATH");
+    } else {
+        vec_push(a, j4c("PATH=", path, "", ""));
+    }
+    vec_push(a, self);
+    vec_push(a, "--which");
+    vec_push(a, name);
+    var t, v = nous_capture_checked(a, 0);
+    if (is_err_result(t) == 1) { return nous_error_msg(v); }
+    return str_trim(v);
+}
+
 # 1.5.2: nous_which_exists replaces the deprecated bare which_exists.
 fn test_which_exists() {
     test_group("which_exists");
     assert_eq(nous_which_exists("sh"), 1, "sh is on PATH");
     assert_eq(nous_which_exists("nous-no-such-tool-1f3a"), 0,
       "a missing tool is 0");
-    # 1.5.3: a directory or a non-executable file is not a tool.
-    assert_eq(_nous_is_exec_file("/tmp"), 0, "a directory is not a tool");
-    assert_eq(_nous_is_exec_file("/etc/passwd"), 0, "a non-executable file is not a tool");
-    assert_eq(_nous_is_exec_file("/bin/sh"), 1, "/bin/sh is a tool");
+    # 1.5.3: a directory or a non-executable file is not a tool, and only an
+    # absolute PATH entry is searched.
+    var d = _nous_cstr(mkdir_test());
+    var none = str_from("none");
+    mkdir_str(str_from(j4c(d, "/a", "", "")));
+    mkdir_str(str_from(j4c(d, "/a/tool", "", "")));
+    mkdir_str(str_from(j4c(d, "/b", "", "")));
+    write_text(str_from(j4c(d, "/b/tool", "", "")), "not executable");
+    mkdir_str(str_from(j4c(d, "/c", "", "")));
+    write_tool(str_from(j4c(d, "/c", "", "")), "tool", "true");
+    mkdir_str(str_from(j4c(d, "/d", "", "")));
+    write_tool(str_from(j4c(d, "/d", "", "")), "tool", "true");
+    var in_c = str_from(j4c(d, "/c/tool", "", ""));
+    assert_str_eq(which_in(j4c(d, "/a", "", ""), "tool"), none, "a directory is not a tool");
+    assert_str_eq(which_in(j4c(d, "/b", "", ""), "tool"), none, "a non-executable file is not a tool");
+    assert_str_eq(which_in(j4c(d, "/a:", d, "/b"), "tool"), none, "nor are both");
+    assert_str_eq(which_in(j4c(d, "/a:", d, "/c"), "tool"), in_c, "the search goes on past them");
+    assert_str_eq(which_in(_nous_cstr(j4(d, "/c:", d, "/d")), "tool"), in_c, "the first entry wins");
+    assert_str_eq(which_in(j4c(d, "/c/", "", ""), "tool"), in_c, "a trailing / is not doubled");
+    # A relative entry names a file in the current directory: the hijack.
+    var here = alloc(4096);
+    var cn = sys_getcwd(here, 4096);
+    assert(cn > 0, "getcwd");
+    sys_chdir(j4c(d, "/c", "", ""));
+    assert_str_eq(which_in(".", "tool"), none, "a relative entry is skipped");
+    assert_str_eq(which_in("", "tool"), none, "an empty PATH is not the current directory");
+    var in_d = str_from(j4c(d, "/d/tool", "", ""));
+    assert_str_eq(which_in(j4c(":", d, "/d:", ""), "tool"), in_d, "an empty entry is skipped");
+    sys_chdir(here);
+    assert_str_eq(which_in(0, "sh"), none, "no PATH, no tool");
+    # 1.7.6: only a bare name is looked up.
+    assert_str_eq(which_in(j4c(d, "/d", "", ""), "../c/tool"), none, "a name with a / is not looked up");
+    assert_str_eq(which_in(j4c(d, "/d", "", ""), ""), none, "nor an empty one");
+    rm_rf(str_from(d));
 }
 
 # 1.5.3: the reference for the merge sort, which is the ≤1.5.2 insertion sort
@@ -2961,6 +3212,11 @@ fn test_stat_helpers() {
     sys_utimensat(0 - 100, cf, &ts, 0);
     assert_eq(file_mtime(cf), 1234567890, "mtime");
     assert_eq(dir_size_recursive(d), 5, "a link counts as 0 bytes in the directory's size");
+    var made = path_join(d, str_from("made"));
+    assert_eq(mkdir_str(made), 0, "mkdir_str answers 0");
+    assert_eq(our_is_dir(_nous_cstr(made)), 1, "and makes the directory");
+    assert_eq(mkdir_str(made), 0 - 17, "a directory that is there already: -EEXIST");
+    assert_eq(mkdir_str(path_join(d, str_from("no/parent"))), 0 - 2, "no parent: -ENOENT");
     rm_rf(d);
 }
 
@@ -3058,6 +3314,24 @@ fn test_scan_bad_manifests() {
     sys_symlink("/nonexistent/package", _nous_cstr(b));
     assert_eq(one_problem(scan_problems(d), NOUS_ERR_REGISTRY_IO, "/installed/gone", "target is missing"), 1,
       "a package directory that is a dangling link");
+    rm_rf(b);
+
+    # What RFC 8259 does not allow in a string (1.7.6; read until then).
+    b = write_raw_manifest(d, "tab", "{\"agent\":{\"name\":\"t\",\"description\":\"a\tb\"}}");
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_INVALID_MANIFEST, "/tab/manifest.json",
+        "not a JSON object: control character in string at byte 37"), 1, "a raw tab in a string");
+    rm_rf(b);
+    b = write_raw_manifest(d, "latin1", "{\"agent\":{\"name\":\"caf\xE9\"}}");
+    assert_eq(one_problem(scan_problems(d), NOUS_ERR_INVALID_MANIFEST, "/latin1/manifest.json",
+        "not a JSON object: invalid UTF-8 in string at byte 21"), 1, "a manifest in Latin-1");
+    rm_rf(b);
+    b = write_raw_manifest(d, "array", "[]");
+    p = scan_problems(d);
+    assert_eq(one_problem(p, NOUS_ERR_INVALID_MANIFEST, "/array/manifest.json", "not a JSON object"), 1,
+      "JSON that is not an object");
+    if (vec_len(p) == 1) {
+        assert(str_eq(ne_detail(vec_get(p, 0)), str_from("not a JSON object")), "with no parse error");
+    }
     rm_rf(b);
 
     # Every problem is reported, in byte order, and a rescan starts over.
@@ -3262,12 +3536,18 @@ fn test_sysdb_exit_status() {
     var all_ok = str_from("list=ok:1 get=ok:0 is=ok:0 search=ok:0 updates=ok:0 info=ok:0 many=ok:0");
     assert_str_eq(run_sysdb_child(d), all_ok, "an ordinary \"not found\" is not an error");
     # A dpkg database and an apt cache that cannot be read. `apt-cache show`
-    # exits as it does for an unknown name, so those two cannot tell.
+    # exits as it does for an unknown name, so `apt-cache pkgnames` is asked too.
     write_tool(d, "dpkg-query", "echo 'dpkg-query: error: parsing file' >&2\nexit 2");
     write_tool(d, "apt-cache", "echo 'E: Unable to parse package file' >&2\nexit 100");
     write_tool(d, "apt-get", "echo 'Reading package lists...'\nexit 100");
-    assert_str_eq(run_sysdb_child(d), str_from("list=err get=err is=err search=err updates=err info=ok:0 many=ok:0"),
+    assert_str_eq(run_sysdb_child(d), str_from("list=err get=err is=err search=err updates=err info=err many=err"),
       "a failed tool is an error");
+    # A name apt knows is answered by `show` alone.
+    write_tool(d, "apt-cache", "case $1 in show) printf 'Package: zz-none\\nVersion: 1\\n'; exit 0;; esac\nexit 100");
+    assert(str_contains(run_sysdb_child(d), str_from("many=ok:1")), "a known name needs no second run");
+    # apt knows the name, but `show` prints nothing for it (a purely virtual package).
+    write_tool(d, "apt-cache", "exit 0");
+    assert(str_contains(run_sysdb_child(d), str_from("info=ok:0 many=ok:0")), "a virtual package is not an error");
     # Output first, then a failure: never a partial answer.
     write_tool(d, "dpkg-query", "printf 'bash\\t5.2\\t7000\\tinstalled\\n'\nkill -9 $$");
     write_tool(d, "apt-cache", "printf 'Package: zz-none\\nVersion: 1\\n'\nexit 100");
@@ -3286,8 +3566,15 @@ fn assert_str_eq(got, want, msg) {
 fn main() {
     alloc_init();
     args_init();
-    # test_sysdb_exit_status runs this binary again, with fake tools on PATH.
+    # test_sysdb_exit_status and test_which_exists run this binary again, with
+    # their own PATH.
     if (argc() == 2 && streq(argv(1), "--sysdb-child") == 1) { return sysdb_child(); }
+    if (argc() == 3 && streq(argv(1), "--which") == 1) {
+        var found = which_path(argv(2));
+        if (found == 0) { found = "none"; }
+        println(found);
+        return 0;
+    }
     test_detect_source();
     test_validate_name();
     test_source_display();
@@ -3340,6 +3627,7 @@ fn main() {
     test_is_mkt();
     test_errors();
     test_json();
+    test_json_utf8();
     test_sysdb_new();
     test_check_updates_empty();
     test_check_updates_pluggable();
@@ -3380,6 +3668,8 @@ fn main() {
     test_nous_error_to_kind();
     test_err_kind_values();
     test_capture_complete();
+    test_capture_in_scope();
+    test_capture_grows();
     test_capture_deadline();
     test_which_exists();
     test_sort_order_identical();

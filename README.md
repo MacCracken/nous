@@ -96,14 +96,14 @@ Nous uses heuristics to detect package source when no explicit source is provide
 
 ```bash
 cyrius build src/main.cyr build/nous    # compile
-cyrius test tests/nous.tcyr             # 858 assertions
+cyrius test tests/nous.tcyr             # 935 assertions
 cyrius bench tests/nous.bcyr            # 28 benchmarks
 cyrius fuzz --poison=ab tests/          # 6 fuzz harnesses
 ```
 
-Requires Cyrius 6.7.18 (pinned in `cyrius.cyml`) and one git dependency,
+Requires Cyrius 6.7.24 (pinned in `cyrius.cyml`) and one git dependency,
 bayan (its `dist/bayan-toml.cyr` and `dist/bayan-json.cyr` profiles), which
-`cyrius deps` fetches. Release binary (`CYRIUS_DCE=1`): ~45 KB x86_64 ELF.
+`cyrius deps` fetches. Release binary (`CYRIUS_DCE=1`): ~30 KB x86_64 ELF.
 
 ## Related
 

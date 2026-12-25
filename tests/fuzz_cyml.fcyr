@@ -80,4 +80,4 @@ fn main(): i64 {
 }
 
 var _ec = main();
-syscall(60, _ec);
+syscall(SYS_EXIT, _ec);
