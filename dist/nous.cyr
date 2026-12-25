@@ -2007,7 +2007,7 @@ fn _sysdb_parse_info(name, output): i64 {
             var v = _sysdb_field(line, "Version: ");
             if (v != 0) { version = v; }
             var dsc = _sysdb_field(line, "Description: ");
-            # 1.7.6: `Description-md5` is no language. It is the MD5 sum of the English text, and apt prints it after that.
+            # 1.7.6: `Description-md5` is no language. It is the MD5 sum of the English text.
             if (dsc == 0 && str_starts_with(line, str_from("Description-")) == 1
               && str_starts_with(line, str_from("Description-md5:")) == 0) {
                 var colon = str_index_of(line, 58);
